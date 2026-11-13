@@ -1,0 +1,1309 @@
+#!/bin/bash
+
+### Hermes Agent —— 飞牛 fnOS 服务生命周期
+###
+### 原生应用，运行期由上游 PM 管理：
+###  - 安装时 scripts/install-runtime.sh 取 uv → git clone 源码 → pm install
+###  - 源码在 ${TRIM_PKGVAR}/src（带 .git，hermes update 原生可用）
+###  - 依赖在 PM 的真实 venv（<data>/installs/<key>/environments/<gen>/venv）
+###  - 前端 web_dist 由构建期预构建（--skip-build）
+### 形态：hermes dashboard（FastAPI+uvicorn；默认仅绑 127.0.0.1，配置了面板密码
+###       时绑 0.0.0.0 以支持 http://<NAS>:端口 直连，并启用上游 basic auth）+
+###        gateway-proxy.py（监听 Unix Socket，反代到回环端口）。
+### 前端是 React Router SPA，原生支持路径前缀反代：代理只要发
+### X-Forwarded-Prefix: /app/hermes，服务端就改写 index.html 的资产 URL
+### 并注入 window.__HERMES_BASE_PATH__，所以代理层无需改写 HTML。
+###
+### ⚠ 应用/依赖可能装在任意存储空间（/vol1、/vol2、…）。所有路径从
+### TRIM_APPDEST 推导，绝不写死卷号。
+###
+### status 约定：运行中 exit 0，未运行 exit 3（不是 1）。
+
+APP="hermes"
+MODULE="hermes_cli.main"
+PORT="${TRIM_SERVICE_PORT:-9119}"
+### desktop（浏览器版工作区）的监听端口。上游默认 9120，这里同样允许 .env 覆盖
+### （用户端口冲突时可改）。注意 fnOS 只对 manifest 的 service_port 做占用检查，
+### 9120 需要本脚本自己预检（见 start_process 里的 desktop 端口探测）。
+WEBAPP_PORT="${HERMES_WEBAPP_PORT:-9120}"
+GATEWAY_PREFIX="/app/hermes"
+
+### TRIM_APPDEST 兜底：必须落到 target 链接指向的真目录。
+### /var/apps/<app> 本身是真目录，readlink -f 不穿透它 —— 拿它当 APPDEST 会拼出
+### 不存在的路径，status/stop 会静默失效。
+if [ -z "${TRIM_APPDEST}" ]; then
+    if [ -d "/var/apps/${APP}/target" ]; then
+        TRIM_APPDEST="$(readlink -f "/var/apps/${APP}/target")"
+    else
+        TRIM_APPDEST="$(readlink -f "/var/apps/${APP}")"
+    fi
+fi
+### ⚠ 兜底值必须 export —— 不只是本脚本用：
+### cmd/main 拉起的 dashboard / gateway-proxy 会继承环境；用户在 dashboard 点
+### 「重启网关」时，proxy 以 subprocess 调用 `cmd/main gateway-restart`，
+### 【继承的是 proxy 的环境】。若兜底值没导出，proxy 里 TRIM_PKGVAR 为空 →
+### 子进程再次退化到 /info.log（实机：line 165/443 Permission denied，且
+### 杀掉了网关却起不来）。实测：不带 export 的子进程拿不到 :="兜底值"。
+export TRIM_APPDEST
+export TRIM_PKGVAR="${TRIM_PKGVAR:-/var/apps/${APP}/var}"
+export TRIM_USERNAME="${TRIM_USERNAME:-${APP}}"
+export TRIM_GROUPNAME="${TRIM_GROUPNAME:-${TRIM_USERNAME}}"
+
+### 必须在上面兜底【之后】定义（原先是反的 → 未注入时 LOG_FILE=/info.log，
+### 在根目录写日志失败/留垃圾）。
+LOG_FILE="${TRIM_PKGVAR}/info.log"
+PID_FILE="${TRIM_PKGVAR}/app.pid"
+### 面板凭据的启动脚本（600）：避免密码出现在 /proc/<pid>/cmdline。
+AUTH_ENV_FILE="${TRIM_PKGVAR}/.dashboard-auth.sh"
+
+APP_DIR="${TRIM_APPDEST}"
+SRC_DIR="${TRIM_PKGVAR}/src"
+
+### 本脚本的绝对路径 / 所在目录。
+### ⚠ cmd/ 被 fnOS 装在 /var/apps/<app>/cmd/（= <appdata>/cmd），**不在**
+### 应用内容树 APP_DIR（= /vol1/@appcenter/<app>）里 —— 任何 `${APP_DIR}/cmd/main`
+### 都是错的路径。凡是需要引用本脚本自身的地方，一律用下面这两个变量。
+SELF_PATH="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+APP_CTL_DIR="$(cd "$(dirname "${SELF_PATH}")" && pwd)"
+### 解释器：PM venv 里的 python（安装期由 install-runtime.sh 建好）。
+### 这里只在【函数定义阶段】留空；真正启动前会调 pm_venv_python 重新解析。
+PY=""
+### 前端根目录：由 resolve_web_dist 在启动时决定（见函数定义）。
+### 打包预构建在 <app>/runtime/web_dist；`hermes update` 会把它重建到
+### <data>/src/hermes_cli/web_dist —— 固定用打包那份 = 在线更新后「新后端 + 旧前端」。
+WEB_DIST="${APP_DIR}/runtime/web_dist"
+GATEWAY_SOCKET="${APP_DIR}/hermes.sock"
+GATEWAY_PROXY="${APP_DIR}/gateway-proxy.py"
+DATA_DIR="${TRIM_PKGVAR}"
+### PM 依赖环境：由上游 PM 自己管理（真实 venv）。
+###
+### 历史：v0.22.5-6 及以前，本包把依赖扁平预置在 runtime/python/lib/.../site-packages，
+### 不是 PM 认得的形态，导致懒安装被拒（20+ 可选功能不可用）。为此打过约 450 行
+### 补丁（守卫/bootstrap/prune/迁移/ABI）。那套方案已归档到 archive/v0.22.5-6/。
+###
+### 现在：安装期由 scripts/install-runtime.sh 用 git clone + `pm install` 建真实
+### venv，源码在 ${TRIM_PKGVAR}/src（带 .git，hermes update 原生可用）。
+### 这里只保留「读 PM 环境路径」与「环境缺失时补装」。
+
+### 从 <data>/installs/<key>/facts.json 读出当前 PM venv 的 python；拿不到输出空。
+pm_venv_python() {
+    local boot="" c
+    for c in "$(command -v python3 2>/dev/null)" "${PY}"; do
+        if [ -n "${c}" ] && [ -x "${c}" ]; then boot="${c}"; break; fi
+    done
+    [ -n "${boot}" ] || return 0
+
+    # ⚠ 遍历【所有】候选 facts.json，返回第一个能解析出可执行 python 的路径。
+    #   不能只取 head -n 1：一次失败的安装会留下「有 facts.json 但 environment
+    #   指向空目录」的残留（实机 2026-11-05：installs/5aff5925… 只有 pm-runtime
+    #   和空 environments），取第一个就会拿到它 → 误判为「环境未就绪」并反复重装。
+    local f
+    while IFS= read -r f; do
+        [ -n "${f}" ] || continue
+        "${boot}" - "${f}" <<'PYEOF' 2>/dev/null && return 0
+import json, sys
+from pathlib import Path
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8-sig"))
+except (OSError, ValueError):
+    raise SystemExit(1)
+env = ((d.get("packages") or {}).get("venv") or {}).get("environment")
+if not isinstance(env, str) or not env:
+    raise SystemExit(1)
+py = Path(env) / "bin" / "python3"
+if not py.is_file():
+    raise SystemExit(1)
+print(str(py))
+PYEOF
+    done < <(find "${DATA_DIR}/installs" -maxdepth 2 -name facts.json -type f \
+                 -not -path '*.disabled-*' 2>/dev/null | sort)
+    return 0
+}
+
+### PM 环境是否就绪（能拿到可执行的 venv python）。
+pm_env_ready() {
+    local py
+    py="$(pm_venv_python)"
+    [ -n "${py}" ] && [ -x "${py}" ]
+}
+
+### 环境缺失时同步补齐（阻塞）。用于安装回调被平台超时打断的兜底。
+pm_env_install_blocking() {
+    local rt="${APP_DIR}/scripts/install-runtime.sh"
+    [ -f "${rt}" ] || { log_msg "缺少 install-runtime.sh，无法补齐运行期"; return 1; }
+    log_msg "PM 环境缺失，开始同步安装（首次可能需要数分钟）…"
+    HERMES_REF="$(cat "${APP_DIR}/upstream-ref" 2>/dev/null || echo v0.22.5)" \
+        bash "${rt}" "${DATA_DIR}" "${APP_DIR}" >> "${LOG_FILE}" 2>&1
+    local rc=$?
+    if [ "${rc}" -eq 0 ] && pm_env_ready; then
+        log_msg "PM 环境安装完成"
+        return 0
+    fi
+    log_msg "PM 环境安装失败（rc=${rc}），详见 log/install-runtime.log"
+    return 1
+}
+
+
+### 进程识别：按「解释器属于本应用 + 模块名」判定，不绑定某个解释器路径。
+###
+### ⚠ 为什么不能用 `pgrep -f "${PY} -m hermes_cli.main"`（旧实现）：
+###   `hermes update` 重启进程时用的是【它自己的】解释器与启动器：
+###     <data>/tools/python-3.14.9+…/bin/python3 -I -c "… sys.argv=['<data>/src/hermes_cli/main.py','dashboard',…]; runpy.run_module('hermes_cli.main' …)"
+###   cmdline 里既没有 PM venv 的解释器路径，也没有 `-m hermes_cli.main`
+###   （是 `-c` + runpy）→ 旧 PATTERN 命中 0 个进程（实机 2026-11-09 实测）。
+###   后果：status 靠 gateway-proxy 侥幸判活；stop 只杀 proxy，dashboard/gateway
+###   变孤儿占着 9119 → 下次 fpk 升级 start 撞端口 → 面板「启动失败」。
+###
+### 判据改用 /proc/<pid>/exe：解释器必须落在本应用的
+###   · <data>/installs/*/…/venv/bin/python3*  （PM 建的 venv，cmd/main 启动）
+###   · <data>/tools/python-*/bin/python3*     （hermes update 装的运行时）
+###   ⚠ 末尾的 * 不能省：readlink -f 解析后是 python3.14（带次版本号）。
+### 再用 cmdline 命中 hermes_cli/main 的任一形态（`-m hermes_cli.main` 或
+### `hermes_cli/main.py`）。用 exe 过滤同时解决了「pgrep -f 命中执行命令的
+### shell 自身」这个老问题——bash 的 exe 不在上述目录里。
+GATEWAY_PATTERN="${APP_DIR}/gateway-proxy.py"
+
+log_msg() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
+}
+
+### 本应用的 Hermes 进程 PID。$1 = any|dashboard|gateway（默认 any）。
+hermes_pids() {
+    local role="${1:-any}" d pid exe cmd
+    for d in /proc/[0-9]*; do
+        pid="${d#/proc/}"
+        [ -r "/proc/${pid}/cmdline" ] || continue
+        exe="$(readlink -f "/proc/${pid}/exe" 2>/dev/null)" || continue
+        ### ⚠ 必须用 `python3*` 而不是 `python3`：
+        ###   /proc/<pid>/exe 是 readlink -f 【解析后】的路径，venv 与
+        ###   tools/python-* 的 bin/python3 都指向 bin/python3.14（带次版本号）。
+        ###   精确匹配 python3 → hermes_pids 恒返回空 → pid_alive 在就绪轮询里
+        ###   恒假 → 每次 start 都先打「进程提前退出」并 return 1，平台把一次
+        ###   成功启动记成失败（实机 2026-11-09 22:01，应用其实 15s 后就绪）。
+        case "${exe}" in
+            "${DATA_DIR}/installs/"*/bin/python3*) ;;
+            "${DATA_DIR}/tools/python-"*/bin/python3*) ;;
+            *) continue ;;
+        esac
+        cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null)"
+        case "${cmd}" in
+            *hermes_cli/main.py*|*hermes_cli.main*) ;;
+            *) continue ;;
+        esac
+        case "${role}" in
+            dashboard) case "${cmd}" in *dashboard*) ;; *) continue ;; esac ;;
+            gateway)   case "${cmd}" in *gateway*run*) ;; *) continue ;; esac ;;
+        esac
+        printf '%s\n' "${pid}"
+    done
+}
+
+### 进程存活判定以 /proc 为准。
+### 不用 kill -0：非属主调用时它对活着的进程返回 EPERM，与"不存在"无法区分，
+### 会把 pidfile 误删（而 pidfile 是 fnOS 判定服务状态的依据）。
+pid_alive() {
+    local pid="$1" cmd state
+    [ -n "${pid}" ] || return 1
+    [ -d "/proc/${pid}" ] || return 1
+    state="$(cut -d' ' -f3 "/proc/${pid}/stat" 2>/dev/null)"
+    [ "${state}" = "Z" ] && return 1
+    cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null)"
+    [ -z "${cmd}" ] && return 0
+    case "${cmd}" in *"${GATEWAY_PATTERN}"*) return 0 ;; esac
+    # ⚠ 不用 `hermes_pids any | grep -q`：pipefail 下 grep 无匹配即返回 1，
+    #   若再被 set -e 捕获会误杀脚本。先取快照再判断，退出码可控。
+    local _hp
+    _hp="$(hermes_pids any 2>/dev/null || true)"
+    case $'\n'"${_hp}"$'\n' in *$'\n'"${pid}"$'\n'*) return 0 ;; esac
+    return 1
+}
+
+### 只认本应用自己的进程：Hermes 进程（含 update 拉起的）+ 网关代理。
+own_pids() {
+    hermes_pids any
+    pgrep -f -- "${GATEWAY_PATTERN}" 2>/dev/null
+}
+
+read_pid() {
+    [ -r "${PID_FILE}" ] && head -n 1 "${PID_FILE}" | tr -d '[:space:]'
+}
+
+### 工作区：优先 TRIM_DATA_SHARE_PATHS 里名为 hermes/workspace 的共享目录，
+### 否则第一个共享路径，最终兜底 PKGVAR/workspace。
+resolve_workspace() {
+    local p
+    if [ -n "${TRIM_DATA_SHARE_PATHS}" ]; then
+        local IFS=':'
+        for p in ${TRIM_DATA_SHARE_PATHS}; do
+            case "${p}" in */hermes/workspace) printf '%s' "${p}"; return 0 ;; esac
+        done
+        for p in ${TRIM_DATA_SHARE_PATHS}; do
+            [ -n "${p}" ] && { printf '%s' "${p}"; return 0; }
+        done
+    fi
+    printf '%s' "${TRIM_PKGVAR}/workspace"
+}
+
+### .env 读写助手（env_get / env_kv）从共享库加载 —— 安装/设置回调也要用同一套
+### 编解码，必须与 python-dotenv 逐字节一致，否则上游 load_hermes_dotenv 会用
+### 「它解析出来的密码」覆盖我们 exec env 传进去的密码。
+if [ -r "${APP_DIR}/envfile.sh" ]; then
+    . "${APP_DIR}/envfile.sh"
+else
+    log_msg "警告：缺少 envfile.sh —— 面板密码含 # 或首尾空格时可能失效"
+fi
+
+### ── 前端产物定位（dashboard 的 web_dist / desktop 的 webapp_dist）─────────
+### 背景：`hermes update` 会把代码 checkout 到 <data>/src，并【在源码树里】
+###   重建前端（<data>/src/hermes_cli/web_dist、<data>/src/apps/desktop/dist-webapp）。
+###   而打包预构建的那份在 <app>/runtime/。若固定用打包那份，在线更新后就会出现
+###   「新后端 + 旧前端」（实机 2026-11-09：0.23.0 后端配 0.22.7 前端）。
+###
+### 判据：构建时间晚于源码 checkout 时间 —— `git checkout` 会把源码 mtime 刷成
+###   切换时刻，所以「web_dist/index.html 比 hermes_cli/main.py 新」说明这份前端
+###   确实是在当前代码树上构建的。比单纯比 mtime 更可靠，也比读版本号稳（上游
+###   不保证 web_dist 带版本标记）。
+resolve_web_dist() {
+    local pkg="${APP_DIR}/runtime/web_dist"
+    local src="${SRC_DIR}/hermes_cli/web_dist"
+    if [ -f "${src}/index.html" ] && [ -d "${src}/assets" ] &&
+       [ -f "${SRC_DIR}/hermes_cli/main.py" ] &&
+       [ "${src}/index.html" -nt "${SRC_DIR}/hermes_cli/main.py" ]; then
+        printf '%s' "${src}"
+    else
+        printf '%s' "${pkg}"
+    fi
+}
+
+resolve_webapp_dist() {
+    local pkg="${APP_DIR}/runtime/webapp_dist"
+    local src="${SRC_DIR}/apps/desktop/dist-webapp"
+    # 参照物用 apps/desktop/package.json（该目录里最稳定的源码文件）
+    local ref="${SRC_DIR}/apps/desktop/package.json"
+    if [ -f "${src}/index.html" ] && [ -d "${src}/assets" ] && [ -f "${ref}" ] &&
+       [ "${src}/index.html" -nt "${ref}" ]; then
+        printf '%s' "${src}"
+    else
+        printf '%s' "${pkg}"
+    fi
+}
+
+### ── 端口访问开关（.env 里两个键，安装向导 / 应用设置写入）──────────────
+###   WEBAPP_PORT_ACCESS  desktop（浏览器版工作区，默认 9120）能否 http://NAS:9120 直连
+###   DASH_PORT_ACCESS    dashboard（管理面板，9119）能否 http://NAS:9119 直连
+### 语义：开=绑 0.0.0.0（局域网可直连，上游强制要求 basic auth）；
+###       关=绑 127.0.0.1（只有飞牛统一网关能访问，不增加任何暴露面）。
+### 默认：两个都开（与升级前一致，用户已在用的 :9119 不能突然消失）。
+### 统一网关入口【始终】走 desktop（见 gateway_upstream_port），与这两个开关无关 ——
+### 开关只影响"能不能从局域网直接连端口"。
+env_flag_on() {
+    # $1=键名；缺省视为开。只认 1/true/yes/on（大小写不敏感）。
+    local v
+    v="$(env_get "$1" 2>/dev/null || true)"
+    [ -n "${v}" ] || return 0
+    case "$(printf '%s' "${v}" | tr '[:upper:]' '[:lower:]')" in
+        1|true|yes|on) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+### desktop 是否启用。仅当上游确实带 webapp 能力（v0.22.6+）且 bundle 存在时成立：
+### 老版本源码树没有 hermes_cli/webapp.py，写 enabled:true 只会让 gateway 报
+### "unavailable"，不如干脆不开。
+webapp_enabled() {
+    [ "${WEBAPP_DISABLED:-0}" = "1" ] && return 1
+    [ -f "${SRC_DIR}/hermes_cli/webapp.py" ] || return 1
+    # 用 resolve_webapp_dist：跟随在线更新重建的那份，不写死打包路径
+    [ -f "$(resolve_webapp_dist)/index.html" ] || return 1
+    return 0
+}
+
+### 统一网关（hermes.sock）该转发到哪个端口。
+### 默认 desktop；desktop 不可用（源码不带 webapp / 没装 bundle）时自动退回
+### dashboard，保证门户永远有东西可看，而不是 502。
+### ⚠ 与端口开关无关：关掉 WEBAPP_PORT_ACCESS 只是让它绑回环，网关仍能访问。
+gateway_upstream_port() {
+    if webapp_enabled; then
+        printf '%s' "${WEBAPP_PORT}"
+    else
+        printf '%s' "${PORT}"
+    fi
+}
+
+### 把 webapp: 段写进 <data>/config.yaml。
+### 为什么由我们写：上游没有"打包版默认开启 desktop"的开关，config.yaml 是唯一
+### 入口；而打包版必须在【装机后零操作】就能从飞牛桌面进 desktop。
+###
+### 幂等 + 保留注释：用 ruamel.yaml（上游自己的依赖，往返编辑不丢注释/顺序）。
+### 上游不可用时退回手写最小块 —— 宁可覆盖掉别的键的注释，也不能没有 webapp。
+ensure_webapp_config() {
+    local py="$1"
+    [ -n "${py}" ] && [ -x "${py}" ] || return 1
+    [ -f "${SRC_DIR}/hermes_cli/webapp.py" ] || return 1
+
+    # 端口访问开关 → 监听地址。开=0.0.0.0（局域网直连，上游强制 basic auth）；
+    # 关=127.0.0.1（只走飞牛网关）。
+    local host="127.0.0.1"
+    env_flag_on WEBAPP_PORT_ACCESS && host="0.0.0.0"
+
+    local cfg="${DATA_DIR}/config.yaml"
+    # WEBAPP_FORCE_OFF=1：端口被占时写 enabled:false，让 gateway 别去撞
+    local want="true"
+    [ "${WEBAPP_FORCE_OFF:-0}" = "1" ] && want="false"
+    "${py}" - "${cfg}" "${WEBAPP_PORT}" "${host}" "${SRC_DIR}" "${want}" <<'PY' 2>>"${LOG_FILE:-/dev/null}"
+import os, sys
+cfg_path, port, host, src, want = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5] == "true"
+try:
+    from ruamel.yaml import YAML
+    yaml = YAML()
+    yaml.preserve_quotes = True
+    with open(cfg_path, encoding="utf-8") as fh:
+        doc = yaml.load(fh) or {}
+    if not hasattr(doc, "setdefault"):
+        doc = {}
+    block = doc.get("webapp")
+    if not isinstance(block, dict):
+        block = {}
+    block["enabled"] = want
+    block["host"] = host
+    block["port"] = port
+    block.setdefault("public_url", "")
+    doc["webapp"] = block
+    with open(cfg_path, "w", encoding="utf-8") as fh:
+        yaml.dump(doc, fh)
+    print(f"webapp: enabled={want} host={host} port={port}")
+except Exception as exc:
+    # 退回：最小手写块（只保证 webapp 存在；注释可能丢，但不能没有 desktop）
+    print(f"ruamel 不可用（{exc}），改用手写 webapp 块")
+    try:
+        text = open(cfg_path, encoding="utf-8").read() if os.path.exists(cfg_path) else ""
+    except OSError:
+        text = ""
+    import re
+    # ⚠ 必须连同上一次写下的注释行一起剔除，否则每启动一次就多一行
+    #   （本仓库历史上多次踩过：重复注释把文件越写越长）。
+    text = re.sub(r"(?ms)^# desktop（浏览器版工作区）[^\n]*\n", "", text)
+    text = re.sub(r"(?ms)^webapp:\n(?:[ \t]+.*\n)*", "", text)
+    text = text.rstrip("\n")
+    if text:
+        text += "\n"
+    text += (
+        "# desktop（浏览器版工作区）—— 由 cmd/main 写入\n"
+        "webapp:\n"
+        f"  enabled: {'true' if want else 'false'}\n"
+        f"  host: {host}\n"
+        f"  port: {port}\n"
+        '  public_url: ""\n'
+    )
+    with open(cfg_path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+PY
+}
+
+### 面板鉴权（basic auth）环境变量。
+### 为什么需要：dashboard 要绑 0.0.0.0 才能用 `http://NAS:端口` 访问，而上游
+### 自 2026-06 的 0day 加固起，**非回环绑定强制要求 auth provider**
+### （--insecure 已失效）。上游内置 basic 密码 provider，从环境变量读取：
+###   HERMES_DASHBOARD_BASIC_AUTH_USERNAME / _PASSWORD / _SECRET
+### 密码在安装向导填写，落到 <data>/.env（见 install_callback / config_callback）。
+### secret 用于会话签名；不设则每次重启随机生成 → 用户每次重启都要重新登录，
+### 所以安装时生成一个固定的并持久化到 .env。
+###
+### 返回值是若干行 `export KEY='...'`，调用方【写入 600 权限的文件再 source】，
+### 不拼进命令行（密码否则会出现在 /proc/<pid>/cmdline）。
+### 值用单引号包裹并转义单引号 —— .env 里的密码可能含 $ / ` / \ / " 等任意字符，
+### 只有单引号形式在 shell 里是字面量。
+### 留空说明：.env 里没配 → 返回 1，调用方退回仅回环。
+dashboard_auth_env() {
+    local user pass secret
+    user="$(env_get BASIC_AUTH_USER 2>/dev/null || true)"
+    pass="$(env_get BASIC_AUTH_PASSWORD 2>/dev/null || true)"
+    secret="$(env_get BASIC_AUTH_SECRET 2>/dev/null || true)"
+    if [ -z "${user}" ] || [ -z "${pass}" ]; then
+        return 1
+    fi
+    [ -n "${secret}" ] || secret="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    # 单引号转义：' → '\''
+    # ⚠ 必须用 bash 参数替换而不是 sed：sed 的替换文本里 \ 会被再吃掉一层，
+    #   `s/'/\'\\''\''/g` 实际输出 it'''s（实测），单引号结尾直接语法错误。
+    local q="'\\''"
+    user="${user//\'/${q}}"
+    pass="${pass//\'/${q}}"
+    secret="${secret//\'/${q}}"
+    printf "export HERMES_DASHBOARD_BASIC_AUTH_USERNAME='%s'\n" "${user}"
+    printf "export HERMES_DASHBOARD_BASIC_AUTH_PASSWORD='%s'\n" "${pass}"
+    printf "export HERMES_DASHBOARD_BASIC_AUTH_SECRET='%s'\n" "${secret}"
+}
+
+### 端口是否已被监听。
+### ⚠ 必须锚定【本地地址】列（$2）且要求 LISTEN 状态（st == 0A）：
+###   原先是 `grep -q ":1F87"` 全行匹配，远端地址恰好是该端口的 TIME_WAIT
+###   连接也会命中 —— 那会让「已就绪」判定假阳性，掩盖真正的 bind 失败。
+### 让 web_dist 同时适配「网关带前缀」与「端口直连无前缀」两种访问方式。
+###
+### 背景：前端产物按 base=/app/hermes/ 构建（web-build.mjs 写死），index.html 里是
+###   <script src="/app/hermes/assets/index-xxx.js">
+### 而 dashboard 只把静态资源挂在 /assets（上游 web_server_dashboard.py 的 mount）。
+###   · 经飞牛网关：gateway-proxy 先剥掉 /app/hermes 再转发 → 上游看到 /assets/… ✓
+###   · 端口直连：没有代理剥前缀 → /app/hermes/assets/… 命中 SPA 兜底路由，
+###     返回 index.html（text/html）；`type="module"` 脚本因 MIME 不符被浏览器
+###     拒绝执行 → 登录页正常（服务端直出）、登录后白屏（实测报告 2026-11-02）。
+###
+### 修法：在 web_dist 里给前缀做个指向自身的软链（app/hermes -> ..）。
+### 上游的 SPA 兜底路由会按真实文件路径返回、并带正确 MIME，所以无需改上游代码。
+### 只创建一次、幂等；web_dist 被在线更新整体替换后会丢失，故启动与更新后都要补。
+ensure_web_prefix_alias() {
+    local dist="$1"
+    [ -d "${dist}" ] || return 0
+    if [ -e "${dist}/app/hermes" ] && [ ! -L "${dist}/app/hermes" ]; then
+        # 已存在实体目录：不覆盖（可能是用户/上游自己放的），只提示。
+        log_msg "提示：${dist}/app/hermes 已存在且不是软链，跳过前缀别名"
+        return 0
+    fi
+    mkdir -p "${dist}/app" 2>/dev/null || return 0
+    [ -L "${dist}/app/hermes" ] || ln -sfn .. "${dist}/app/hermes" 2>/dev/null || true
+}
+
+port_listening_at() {
+    # $1=端口；缺省用 ${PORT}（保持既有调用点不变）
+    local p="${1:-${PORT}}" hex
+    hex="$(printf '%04X' "${p}")"
+    awk -v h=":${hex}" '$2 ~ h"$" && $4 == "0A" { found = 1 } END { exit(found ? 0 : 1) }' \
+        /proc/net/tcp /proc/net/tcp6 2>/dev/null
+}
+
+port_listening() { port_listening_at "${PORT}"; }
+
+### 谁在监听某端口：输出 "pid 命令名"，找不到则输出空。
+### 只用于日志诊断（端口冲突时用户需要知道去关哪个应用）。
+port_owner_at() {
+    local p="${1:-${PORT}}" hex pid fd inode inodes
+    hex="$(printf '%04X' "${p}")"
+    inodes="$(awk -v h=":${hex}" '$2 ~ h"$" && $4 == "0A" { print $10 }' /proc/net/tcp /proc/net/tcp6 2>/dev/null | sort -u)"
+    [ -n "${inodes}" ] || return 0
+    for pid in $(ls /proc 2>/dev/null | grep -E '^[0-9]+$'); do
+        for fd in /proc/${pid}/fd/*; do
+            inode="$(readlink "${fd}" 2>/dev/null)"
+            case "${inode}" in
+                socket:\[*\])
+                    inode="${inode#socket:[}"; inode="${inode%]}"
+                    case " $(echo ${inodes} | tr '\n' ' ') " in
+                        *" ${inode} "*) printf '%s %s' "${pid}" "$(cat "/proc/${pid}/comm" 2>/dev/null)"; return 0 ;;
+                    esac
+                    ;;
+            esac
+        done
+    done
+    return 0
+}
+
+port_owner() { port_owner_at "${PORT}"; }
+
+### 查找 node —— 对话页的 TUI 终端、以及 npx 驱动的流程（装浏览器 / MCP 依赖）需要它。
+### 为什么必须显式给：上游找 node 时优先读 $HERMES_NODE；未设时它会走自己的运行时
+### 定位路径，在离线/受限环境会**长时间无输出**（实测报告缺陷 4）。
+### 优先级：Hermes 托管的 node（<data>/node/bin/node，Hermes 自己的 dep_ensure 也优先它）
+### → 应用中心的 nodejs → PATH → 跨卷兜底。
+### 优先级（v24 优先，与 manifest 的 install_dep_apps=nodejs_v24 一致）：
+###   1) 应用中心 nodejs v24 → v22（每档都覆盖 /var/apps 与跨卷 @appcenter 两种形态）
+###   2) Hermes 托管的 <data>/node（兜底；旧布局/用户自装）
+###   3) PATH → 跨卷 v25/v26
+### ⚠ 两处必须按【版本】分层，不能按【路径】分层（实机报告 node-priority-fix）：
+###   · 跨卷的 v24 若排在 /var/apps 的 v22 之后，就会「降级」选到 v22；
+###   · 应用中心 v22 实测是 22.18.0，**低于** engines 下限 22.22.0，必须校验。
+### ⚠ <data>/node 不能放第一顺位：它是 Hermes 按需下载的（实测 v22.23.3），
+###   版本随上游 lock 变化且通常过时；放首位会让"v24 优先"形同虚设。
+find_node_bin() {
+    local d mj ver
+    for mj in 26 24 22; do
+        for d in /var/apps/nodejs_v${mj}/target/bin/node \
+                 /var/apps/nodejs_v${mj}/bin/node \
+                 /vol*/@appcenter/nodejs_v${mj}/bin/node; do
+            [ -x "${d}" ] || continue
+            # v22 档必须满足 engines（^22.22.0）；应用中心的 22.18.0 会被跳过。
+            if [ "${mj}" = "22" ]; then
+                ver="$("${d}" -v 2>/dev/null)"
+                [ "$(printf '%s\nv22.22.0\n' "${ver}" | sort -V | tail -n 1)" = "${ver}" ] || continue
+            fi
+            printf '%s' "${d}"; return 0
+        done
+    done
+    # 兜底：Hermes 托管 node（应用中心没有满足 versions 的版本时才用）。
+    [ -x "${DATA_DIR}/node/bin/node" ] && { printf '%s' "${DATA_DIR}/node/bin/node"; return 0; }
+    d="$(command -v node 2>/dev/null)" && [ -x "${d}" ] && { printf '%s' "${d}"; return 0; }
+    for d in /vol*/@appcenter/nodejs_v25/bin/node /vol*/@appcenter/nodejs_v26/bin/node; do
+        [ -x "${d}" ] && { printf '%s' "${d}"; return 0; }
+    done
+    return 1
+}
+
+### 构造 node 环境：HERMES_NODE + 把 node 目录前置进 PATH。
+### ⚠ 只设 HERMES_NODE 不够 —— npm/npx 的 shim 首行是 `#!/usr/bin/env node`，
+### env 只认 PATH，与 HERMES_NODE 无关。不把 node 目录加进 PATH，npx 驱动的流程
+### （装浏览器 / 装 MCP 依赖）会 `env: 'node': No such file or directory`，
+### 且上游会假报成功（实测报告问题 A/C）。输出形如 `HERMES_NODE='…' PATH='…'` 的
+### key='value' 串（供拼进 `exec env` 用），或空串。
+node_env() {
+    local nb
+    nb="$(find_node_bin)" || return 0
+    local ndir; ndir="$(dirname "${nb}")"
+    local newpath
+    case ":${PATH}:" in
+        *":${ndir}:"*) newpath="${PATH}" ;;
+        *)             newpath="${ndir}:${PATH}" ;;
+    esac
+    printf "HERMES_NODE='%s' PATH='%s'" "${nb}" "${newpath}"
+}
+
+### 浏览器（Chromium）环境：把 AGENT_BROWSER_EXECUTABLE_PATH 指向已安装的 chrome。
+### 为什么需要（实测报告问题 B）：`agent-browser install` 把 Chromium 装到
+### <data>/.agent-browser/browsers/chrome-*/chrome，而 Hermes 的就绪检测
+### （tools/browser_tool_install.py::_chromium_installed）只扫
+### AGENT_BROWSER_EXECUTABLE_PATH → PATH 上的 google-chrome/chromium → Playwright 的
+### <home>/.cache/ms-playwright。装的位置与找的位置不一致 → 装成功仍报「Chromium 缺失」。
+### 上游检测把本变量列第一顺位，且它指向不存在的路径时不会 fail-hard（继续往后判），
+### 所以由我们按实际安装位置指向最稳。用 glob 取最新版本目录（agent-browser 升级后
+### 自动跟上，无需人工维护软链）。未安装则输出空串。
+browser_env() {
+    local base="${DATA_DIR}/.agent-browser" p="" cand
+    # ⚠ 两个坑：
+    #  1) 必须按【版本号】排序取最新，不能用裸 glob 的"最后一项"——那是字典序，
+    #     chrome-99.x 会排在 chrome-155.x 之后（"9" > "1"），多版本并存时选到旧版。
+    #  2) 用 `while read` + 进程替换，不能用 `for in $(ls …)` —— 后者按空白分词，
+    #     路径含空格时会被拆碎（`[ -x ]` 判定失败）。glob 不匹配时列出字面量，
+    #     下面的 `[ -x ]` 自然过滤掉。
+    while IFS= read -r cand; do
+        [ -x "${cand}" ] && { p="${cand}"; break; }
+    done < <(printf '%s\n' "${base}/browsers/"*/chrome | sort -Vr)
+    # 兜底：用户手工建的稳定软链（若无 chrome-* 目录）
+    [ -n "${p}" ] || { [ -x "${base}/chrome-current" ] && p="${base}/chrome-current"; }
+    [ -n "${p}" ] && printf "AGENT_BROWSER_EXECUTABLE_PATH='%s'" "${p}"
+}
+
+### 面板入口说明（写给排查的人）：
+### ui/config 的入口是 /app/hermes（iframe）。飞牛统一网关把 /app/hermes/**
+### 转到 hermes.sock 且不剥前缀。gateway-proxy.py 剥掉前缀后转发到
+### 127.0.0.1:PORT，并给上游发 X-Forwarded-Prefix，让 dashboard 生成带前缀的
+### 资产 URL 与 __HERMES_BASE_PATH__。
+### 鉴权：两种模式——
+###   · 未配面板密码：dashboard 绑回环，不做 auth 门，网关侧用飞牛登录态（X-Trim-*）
+###   · 配了面板密码：dashboard 绑 0.0.0.0，启用 basic auth；网关转发来的请求
+###     也走同一套登录（飞牛登录态之外再加一层面板密码）
+
+GATEWAY_PID_FILE="${TRIM_PKGVAR}/gateway.pid"
+GATEWAY_WANT_FILE="${TRIM_PKGVAR}/gateway.want"   # 存在=期望运行；删除=停止
+
+### 消息网关 supervisor。
+### 为什么需要：dashboard 的「重启网关」会把 gateway 进程退出、指望外部 manager
+### 重新拉起（--external-supervisor 的语义就是"退出后交还给 manager"）。fnOS 没有
+### systemd/s6 那样自带的 manager，所以本脚本充当 supervisor：want 文件在 → 退出就拉起。
+### 官方 trim.hermes 用 Go wrapper 做同样的事。
+###
+### gateway_want 存在 → 持续拉起；被删除 → 循环退出（用于正常停止）。
+gateway_supervisor_loop() {
+    local ws="$1"
+    ### ⚠ 本函数以【独立进程】运行（cmd/main __gateway_supervisor），
+    ### 顶部定义的 PY 是空字符串 —— 必须在循环体内自行解析，否则
+    ### gateway 的 exec env 会拿到空解释器路径。
+    ### 这也解释了为什么网关重启路径此前依赖调用方先解析 PY：不可靠。
+    PY="$(pm_venv_python)"
+    if [ -z "${PY}" ] || [ ! -x "${PY}" ]; then
+        log_msg "supervisor: 拿不到 PM venv 解释器，退出"
+        return 1
+    fi
+
+    ### node 环境不靠参数传递：runuser 分支只传了 ws，参数化会在那条路径上丢失。
+    ### 循环体自行用 node_env() 解析（HERMES_NODE + PATH，见其说明）。
+    local gw_node="" _ne
+    _ne="$(node_env)" && [ -n "${_ne}" ] && gw_node="${_ne} \\"
+    # 浏览器环境（Chromium 路径）：同一个 gateway 进程要跑 browser_exec，也需要它。
+    local gw_browser="" _be
+    _be="$(browser_env)" && [ -n "${_be}" ] && gw_browser="${_be} \\"
+    ### 退出时带走自己 spawn 的 gateway 子进程。
+    ### 为什么必须：单例保护 / stop 会 kill 掉本 supervisor，但若它正卡在 `wait`，
+    ### 那个 gateway 会成孤儿、继续占着 profile → 新 supervisor 拉的 gateway 永远
+    ### exit 75。让 supervisor 自清子进程，kill 掉 supervisor 即等于 kill 掉它的 gateway。
+    local gwpid=""
+    _gw_cleanup() { [ -n "${gwpid}" ] && kill -TERM "${gwpid}" 2>/dev/null || true; }
+    trap '_gw_cleanup; exit 0' TERM INT
+
+    # 只在 bundle 真存在时才设 HERMES_WEBAPP_DIST：设了但目录没有，上游会抛
+    # "is set but no Webapp renderer exists" 而不是优雅降级。
+    # 用 resolve_webapp_dist：在线更新重建的那份优先（与 dashboard 的 D1 同构）。
+    local _WEBAPP_DIST_ENV="" _wd
+    _wd="$(resolve_webapp_dist)"
+    if [ -f "${_wd}/index.html" ]; then
+        _WEBAPP_DIST_ENV="HERMES_WEBAPP_DIST='${_wd}'"
+        # 上游会用 .hermes-stale 标记拒绝服务「hermes update 没能重建」的 bundle。
+        # 若我们选中的是源码树那份且带了标记，说明它确实不可用；选中打包那份时
+        # 标记不该存在（打包产物不参与 update 重建），顺手清掉避免永久 503。
+        [ -f "${_wd}/.hermes-stale" ] && rm -f "${_wd}/.hermes-stale" 2>/dev/null || true
+    fi
+    local GW_CMD
+    GW_CMD="cd '${SRC_DIR}' && exec env \
+HOME='${DATA_DIR}' \
+PYTHONPATH='${SRC_DIR}' \
+PYTHONUNBUFFERED=1 \
+PYTHONDONTWRITEBYTECODE=1 \
+HERMES_HOME='${DATA_DIR}' \
+HERMES_BUNDLED_SKILLS='${SRC_DIR}/skills' \
+HERMES_OPTIONAL_SKILLS='${SRC_DIR}/optional-skills' \
+HERMES_BUNDLED_PLUGINS='${SRC_DIR}/plugins' \
+HERMES_BUNDLED_LOCALES='${SRC_DIR}/locales' \
+HERMES_OPTIONAL_MCPS='${SRC_DIR}/optional-mcps' \
+HERMES_WRITE_SAFE_ROOT='${ws}' \
+HERMES_MANAGED_BY='trim-hermes-fnos' \
+HERMES_TUI_WS_ORPHAN_REAP_GRACE_S='300' \
+${_WEBAPP_DIST_ENV} \
+TMPDIR='${ws}/tmp' TMP='${ws}/tmp' TEMP='${ws}/tmp' \
+${gw_node}
+${gw_browser}
+'${PY}' -m ${MODULE} gateway run --external-supervisor"
+
+    ### ⚠ 凭据必须同时进 gateway 进程（desktop 9120 的登录走它）。
+    ### 这是 2026-11-06 实机"dashboard 能登录、desktop 永远 401"的唯一根因：
+    ### dashboard 有 HERMES_DASHBOARD_BASIC_AUTH_*，gateway 没有 → 回落到
+    ### config.yaml 里一个谁也不知道的旧 scrypt 哈希。
+    ### 文件可能不存在（未配密码 / 写失败）→ 用 `[ -r ]` 守卫，绝不能因此起不来。
+    if [ -r "${AUTH_ENV_FILE}" ]; then
+        GW_CMD=". '${AUTH_ENV_FILE}' 2>/dev/null || true; ${GW_CMD}"
+    fi
+
+    ### 退避：上游用 exit 75 表示"已有实例在服务同一 profile，请 manager 稍后重试"
+    ### （gateway/restart.py 的 GATEWAY_SERVICE_RESTART_EXIT_CODE）。若本 supervisor
+    ### 因任何原因变成非唯一（历史上就出现过双 supervisor），固定 1s 重试会把它放大成
+    ### 每秒级重启风暴。按退出码退避：75/0 走指数退避，其余（真崩溃）保持 1s 快速自愈。
+    local backoff=1
+    while [ -f "${GATEWAY_WANT_FILE}" ]; do
+        log_msg "supervisor: 启动 gateway"
+        if [ "$(id -un)" = "${TRIM_USERNAME}" ]; then
+            bash -c "${GW_CMD}" >> "${LOG_FILE}" 2>&1 &
+        else
+            runuser -u "${TRIM_USERNAME}" -- bash -c "${GW_CMD}" >> "${LOG_FILE}" 2>&1 &
+        fi
+        gwpid=$!   # 赋给外层变量，trap 才能看到（不要用 local，否则脱离 trap 作用域）
+        printf '%s' "${gwpid}" > "${GATEWAY_PID_FILE}"
+        local started_at; started_at="$(date +%s)"
+        wait "${gwpid}" 2>/dev/null
+        local rc=$?
+        # 被主动停止（want 文件已删）→ 退出循环
+        [ -f "${GATEWAY_WANT_FILE}" ] || break
+        # 稳定跑满 60s 后复位退避（说明上次是偶发，不是持续冲突）
+        [ $(( $(date +%s) - started_at )) -ge 60 ] && backoff=1
+        case "${rc}" in
+            75|0)
+                # 已有实例在服务同一 profile / 抢单例失败 → 退避重试
+                log_msg "supervisor: gateway 退出 (code=${rc})，${backoff}s 后重试"
+                sleep "${backoff}"
+                # 翻倍但封顶 30（对"翻倍结果"封顶，否则 16→32 会先冲过头再回落 30）
+                backoff=$(( backoff * 2 > 30 ? 30 : backoff * 2 )) ;;
+            *)
+                log_msg "supervisor: gateway 退出 (code=${rc})，1s 后重启"
+                sleep 1 ;;
+        esac
+    done
+    rm -f "${GATEWAY_PID_FILE}"
+    log_msg "supervisor: 退出"
+}
+
+### 列出所有 supervisor 循环体的 PID（去重），**排除自身与父进程**。
+### 覆盖两种 cmdline 形态：
+###  - 新版：exec 后的 `${SELF_PATH} __gateway_supervisor <ws>`
+###  - 旧版：以应用用户运行时 `gateway_supervisor_loop ... &` 只 fork 不 exec，
+###    子 shell 沿用调用者 cmdline（`cmd/main gateway-restart` / `gateway-start`）→
+###    必须按这些子命令匹配，否则 stop / 单例清理都杀不掉它，故障无法自愈（缺陷 B）。
+### ⚠ 排除自身：本函数会被 `restart_gateway`（自身 cmdline = `cmd/main gateway-restart`）
+###   调用，按该 pattern 匹配会把自己也算进去 → 自检误报 / pkill 自杀。
+supervisor_pids() {
+    local pat pid ppid out=""
+    # ① 精确：新版 exec 出来的循环体（cmdline = `${SELF_PATH} __gateway_supervisor`）
+    for pat in \
+        "${SELF_PATH} __gateway_supervisor" \
+        "cmd/main __gateway_supervisor"; do
+        for pid in $(pgrep -f -- "${pat}" 2>/dev/null); do
+            [ "${pid}" = "$$" ] || [ "${pid}" = "${PPID}" ] || out="${out}${pid}\n"
+        done
+    done
+    # ② 旧版（fork 子 shell）遗留：cmdline 与调用者一致（`cmd/main gateway-restart`
+    #    / `gateway-start`），【无法】与"用户恰好敲了同一命令的 shell"区分 ——
+    #    曾在诊断时误杀外层测试 shell。唯一可靠判据是【已孤儿化】：旧循环体的
+    #    父进程（那次 gateway-* 调用）早已退出 → PPID=1；用户活着的 shell 有正常
+    #    父进程。故只收 PPID=1 的。新版一律 exec（见 ①），不再产生这类遗留。
+    for pat in \
+        "${SELF_PATH} gateway-restart" \
+        "${SELF_PATH} gateway-start" \
+        "cmd/main gateway-restart" \
+        "cmd/main gateway-start"; do
+        for pid in $(pgrep -f -- "${pat}" 2>/dev/null); do
+            [ "${pid}" = "$$" ] && continue
+            [ "${pid}" = "${PPID}" ] && continue
+            ppid="$(awk '/^PPid:/{print $2}' "/proc/${pid}/status" 2>/dev/null)"
+            [ "${ppid}" = "1" ] && out="${out}${pid}\n"
+        done
+    done
+    printf '%b' "${out}" | sort -u
+}
+
+kill_supervisors() {
+    local pid
+    for pid in $(supervisor_pids); do
+        kill -"${1:-TERM}" "${pid}" 2>/dev/null || true
+    done
+}
+
+start_gateway_supervisor() {
+    local ws="$1"
+    # TMPDIR 指向 ${ws}/tmp（自动 TTS 等 tempdir 使用者要在写安全根内，见 env 块注释）。
+    # 本函数也能被 restart_gateway 单独调用，故在此也确保目录存在。
+    mkdir -p "${ws}/tmp" 2>/dev/null || true
+
+    ### 日志可写是后续所有重定向的前提。不可写就立刻失败 —— 否则 supervisor
+    ### 的重定向失败会被后台子 shell 吞掉，父进程照常打印 pid（假成功），
+    ### 而网关其实从未启动（实机报告 §4.3）。
+    if ! { : >> "${LOG_FILE}"; } 2>/dev/null; then
+        echo "日志不可写：${LOG_FILE}" >&2
+        echo "日志不可写：${LOG_FILE}" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
+        return 1
+    fi
+
+    ### 单例保护（缺陷 A）：本函数"调用即新建"，而 gateway-restart 会被面板连点 /
+    ### 前端超时重试触发多次 → 起出多份 supervisor → 各拉一个 gateway 抢单例 →
+    ### 后起者必 exit 75 → 无限重启风暴。所以起之前先清掉已有实例。
+    ### ⚠ 清理必须放在写 want 文件【之前】：否则旧 supervisor 正卡在 `wait` 时若看到
+    ###   want 复活，会再拉一个 gateway（虽随后被我们杀掉，但那个 gateway 会成孤儿）。
+    if [ -n "$(supervisor_pids)" ]; then
+        log_msg "supervisor 已在运行，先清理旧实例再重启"
+        kill_supervisors TERM
+        sleep 1
+        kill_supervisors KILL
+    fi
+    : > "${GATEWAY_WANT_FILE}"
+
+    ### 两个分支都必须 exec：fork 的子 shell 会沿用调用者 cmdline，stop 的兜底
+    ### pkill 匹配不到（缺陷 B），且 pgrep 单例检查也会误判。exec 后 cmdline 稳定为
+    ### `${SELF_PATH} __gateway_supervisor <ws>`，可被精确命中。
+    ### ⚠ `200>&-` 必须加：调用方（restart_gateway）持有 flock fd 200，fork 出的子进程
+    ###   会继承该 fd → 长命的 supervisor 会一直持有锁 → 之后每次 gateway-restart 都
+    ###   拿不到锁、静默 no-op（网关再也重启不了）。子进程主动关闭该 fd 即释放锁。
+    if [ "$(id -un)" = "${TRIM_USERNAME}" ]; then
+        bash -c "exec '${SELF_PATH}' __gateway_supervisor '${ws}'" >> "${LOG_FILE}" 2>&1 200>&- &
+    else
+        runuser -u "${TRIM_USERNAME}" -- bash -c \
+            "exec '${SELF_PATH}' __gateway_supervisor '${ws}'" >> "${LOG_FILE}" 2>&1 200>&- &
+    fi
+    local spid=$!
+    ### 不要立刻宣告成功：后台子 shell 可能因重定向/权限/exec 失败秒退。
+    ### 稍等再确认它真活着，否则返回非 0（调用方据此报失败，而不是假成功）。
+    sleep 1
+    if ! kill -0 "${spid}" 2>/dev/null; then
+        log_msg "启动消息网关 supervisor 失败（pid=${spid} 已退出）"
+        return 1
+    fi
+    log_msg "启动消息网关 supervisor (pid=${spid})"
+    return 0
+}
+
+start_process() {
+    if status > /dev/null 2>&1; then
+        return 0
+    fi
+
+    # ⚠ 必须在任何检查之前解析 PY：PY 的初值是空字符串（见顶部定义），
+    #   要等 PM 环境就绪后才知道真路径。旧顺序先检查 [ -x "${PY}" ]，
+    #   此时 PY 为空 → 必然失败 → 报「应用文件缺失：（冒号后为空）」。
+    #   实机 2026-11-05 就是这样卡住的。
+    mkdir -p "${DATA_DIR}" "${DATA_DIR}/log" 2>/dev/null || true
+    if ! pm_env_ready; then
+        log_msg "PM 环境未就绪，尝试同步安装…"
+        if ! pm_env_install_blocking; then
+            log_msg "启动失败：运行期环境未就绪"
+            echo "运行期环境未就绪，请检查网络/代理后重启应用，详见 ${DATA_DIR}/log/install-runtime.log" > "${TRIM_TEMP_LOGFILE}"
+            return 1
+        fi
+    fi
+    PY="$(pm_venv_python)"
+    if [ -z "${PY}" ] || [ ! -x "${PY}" ]; then
+        log_msg "启动失败：拿不到 PM venv 解释器"
+        echo "无法定位 PM 虚拟环境（见 ${DATA_DIR}/log/install-runtime.log）" > "${TRIM_TEMP_LOGFILE}"
+        return 1
+    fi
+
+    if [ ! -d "${SRC_DIR}/hermes_cli" ]; then
+        log_msg "启动失败：找不到源码树 ${SRC_DIR}/hermes_cli"
+        echo "应用文件缺失：${SRC_DIR}" > "${TRIM_TEMP_LOGFILE}"
+        return 1
+    fi
+    # 选前端：在线更新重建的那份优先（与当前代码树同源），否则回退打包预构建。
+    WEB_DIST="$(resolve_web_dist)"
+    log_msg "WEB_DIST=${WEB_DIST}（$([ "${WEB_DIST#"${APP_DIR}"}" = "${WEB_DIST}" ] && echo '源码树构建' || echo '打包预构建')）"
+    if [ ! -f "${WEB_DIST}/index.html" ]; then
+        log_msg "启动失败：缺少预构建前端 ${WEB_DIST}/index.html"
+        echo "应用缺少预构建前端（web_dist）" > "${TRIM_TEMP_LOGFILE}"
+        return 1
+    fi
+    # 端口直连需要：产物里的 /app/hermes/assets/… 能落到真实文件（见函数注释）。
+    # ⚠ 源码树那份是 base='/' 构建（靠 X-Forwarded-Prefix 改写），不需要前缀软链；
+    #   打包那份把 /app/hermes 编译进了产物，需要。两者都建一次无害（幂等）。
+    ensure_web_prefix_alias "${WEB_DIST}"
+
+    # 可观测性：代码版本 vs 包版本。在线更新后两者会不一致（源码在 <data>/src，
+    # 包在 <app>），这行是排查「新后端配旧前端」类问题的第一现场证据。
+    log_msg "代码版本: $(git -C "${SRC_DIR}" describe --tags --always 2>/dev/null || echo unknown) / 包版本: $(sed -n 's/.*"baseVersion": *"\([^"]*\)".*/\1/p' "${APP_DIR}/runtime/install-stamp.json" 2>/dev/null || echo unknown)"
+
+    # desktop 的 config.yaml（webapp: 段）。必须在 gateway 起来【之前】写好：
+    # 上游只在 gateway 启动时读一次，改完必须重启才生效。
+    # ⚠ fnOS 只对 manifest 的 service_port(9119) 做占用检查，9120 得我们自己看：
+    #   被占时 gateway 会 bind 失败 → desktop 不可用。降级为"仅回环 + 换个端口"
+    #   没意义（用户访问的地址就变了），直接关掉 desktop 并让门户退回 dashboard。
+    if webapp_enabled; then
+        if port_listening_at "${WEBAPP_PORT}"; then
+            log_msg "警告：desktop 端口 ${WEBAPP_PORT} 已被占用（$(port_owner_at "${WEBAPP_PORT}" 2>/dev/null || echo 未知进程)）"
+            log_msg "      → 本次不启用 desktop，统一网关退回 dashboard:${PORT}"
+            log_msg "      要启用 desktop，请停用占用 ${WEBAPP_PORT} 的应用，或把 HERMES_WEBAPP_PORT 改成别的端口。"
+            WEBAPP_DISABLED=1
+        fi
+    fi
+    if [ "${WEBAPP_DISABLED:-0}" = "1" ]; then
+        # 写回 enabled:false，免得 gateway 自己去撞端口后反复重试
+        WEBAPP_FORCE_OFF=1 ensure_webapp_config "${PY}" || true
+    else
+        ensure_webapp_config "${PY}" || log_msg "警告：desktop 配置写入失败，统一网关将退回 dashboard"
+    fi
+
+    local ws
+    ws="$(resolve_workspace)"
+    mkdir -p "${DATA_DIR}" "${DATA_DIR}/log" "${ws}" "${ws}/tmp" "$(dirname "${PID_FILE}")"
+    # doctor 需要 ~/.local/bin/hermes（$HOME = HERMES_HOME = DATA_DIR）。
+    # 本包走 /usr/local/bin/hermes（usr-local-linker），但上游 doctor 的
+    # _check_command_installation() 只认 ~/.local/bin。
+    # ⚠ 不能软链到 runtime/hermes/hermes：它的 shebang 是 `#!/usr/bin/env python3`，
+    #   在 fnOS 上会命中系统 python3（3.11），跑不了我们的 3.14 依赖。
+    #   doctor 对「非软链的普通文件」是 check_ok（"exists (non-symlink)"），
+    #   所以这里放一个**包装脚本**，用包内解释器转交。
+    _link="${DATA_DIR}/.local/bin/hermes"
+    [ -d "${DATA_DIR}/.local/bin" ] || mkdir -p "${DATA_DIR}/.local/bin" 2>/dev/null || true
+    if [ -x "${APP_DIR}/bin/hermes" ]; then
+        # 旧版可能留了指向 bin/hermes 的软链 → 换成包装脚本
+        [ -L "${_link}" ] && rm -f "${_link}" 2>/dev/null || true
+        if [ ! -e "${_link}" ]; then
+            printf '#!/bin/sh\nexec "%s" "$@"\n' "${APP_DIR}/bin/hermes" > "${_link}" 2>/dev/null \
+                && chmod 755 "${_link}" 2>/dev/null || true
+        fi
+    fi
+    rm -f "${GATEWAY_SOCKET}"
+
+    log_msg "Starting Hermes dashboard (gateway + loopback port) ..."
+    log_msg "PY=${PY}  APP_DIR=${APP_DIR}  HOME=${DATA_DIR}  WS=${ws}  PORT=${PORT}  SOCK=${GATEWAY_SOCKET}"
+
+    # 主服务：binding 由下方 dashboard_auth_env 决定（有密码→0.0.0.0 + basic auth；
+    # 无密码→仅回环，不触发上游的强制鉴权门）。
+    # 资源定位用上游官方的 HERMES_BUNDLED_* 机制（比靠 PROJECT_ROOT 推导更稳，
+    # 与官方 fnOS 包的 hermes-env 一致）：源码树即资源根。
+    # TUI 终端 + npx 驱动的流程（装浏览器 / MCP 依赖）用的 node。
+    # node_env() 同时给 HERMES_NODE 和 PATH（后者才是 npx shim 的 shebang 所需）。
+    local NODE_ENV="" _ne
+    if _ne="$(node_env)" && [ -n "${_ne}" ]; then
+        NODE_ENV="${_ne} \\"
+        log_msg "TUI node: $(find_node_bin)"
+    else
+        log_msg "警告：未找到 node —— 对话页终端不可用，且浏览器/MCP 依赖无法 npx 安装"
+    fi
+    # 浏览器环境（Chromium 路径，见 browser_env 说明）
+    local BROWSER_ENV="" _be
+    _be="$(browser_env)" && [ -n "${_be}" ] && BROWSER_ENV="${_be} \\"
+
+    ### 绑定地址与鉴权：配了面板密码 → 绑 0.0.0.0（支持 http://NAS:端口），
+    ### 并注入 basic auth 三个变量（上游非回环绑定强制要求 auth provider）。
+    ### 未配密码 → 退回 127.0.0.1 仅回环（飞牛网关仍可用，保持开箱即用）。
+    local BIND_HOST="127.0.0.1"
+    local AUTH_ENV="" _ae
+    ### 凭据【不进 argv】：把 AUTH_ENV 写成 600 权限的启动脚本，由 bash 去 source。
+    ### 理由：拼进 `bash -c "..."` 的话，`ps` / `/proc/<pid>/cmdline` 对同机所有用户
+    ### 可见（NAS 上常有多个账号），等于把面板密码挂在大厅里。
+    ### ⚠ 脚本内容里是 `export KEY='...'`，由 dashboard_auth_env 保证单引号已转义。
+    rm -f "${AUTH_ENV_FILE}"
+    if _ae="$(dashboard_auth_env)" && [ -n "${_ae}" ]; then
+        # 凭据脚本【无论绑不绑 0.0.0.0 都要写】：
+        # gateway 进程（desktop 9120）也要 source 同一份，否则它的登录走
+        # config.yaml 里那个没人知道的旧 scrypt 哈希 → 面板密码永远登录失败
+        # （实机 2026-11-06 唯一根因）。绑回环时这份文件只是没人用，无害。
+        if ( umask 077; printf '%s\n' "${_ae}" > "${AUTH_ENV_FILE}" ) 2>/dev/null; then
+            AUTH_ENV=". '${AUTH_ENV_FILE}' || exit 1"
+            # 只有用户【允许端口直连】时才绑 0.0.0.0
+            if env_flag_on DASH_PORT_ACCESS; then
+                BIND_HOST="0.0.0.0"
+                log_msg "面板鉴权已启用（basic auth），dashboard 绑定 ${BIND_HOST}:${PORT}"
+            else
+                log_msg "面板鉴权已启用（basic auth），但已关闭端口直连 → dashboard 仅绑回环:${PORT}"
+            fi
+        else
+            log_msg "警告：无法写入 ${AUTH_ENV_FILE}，本次不启用面板鉴权"
+        fi
+        ### 端口预检：checkport=true 只是向应用中心声明申请该端口，不保证真的拿到。
+        ### 若 9119 已被别的应用占用，dashboard 会 bind 失败退出，而 gateway socket
+        ### 仍会起来 → 飞牛桌面点进去是 502，且日志里只有一行 uvicorn 报错。
+        ### 这里提前检测并明确降级：退回仅回环（端口不再对外）+ 把占用者写进日志。
+        ### ⚠ 只降级【绑定】，不动 AUTH_ENV —— gateway 仍需要它做登录。
+        if [ "${BIND_HOST}" = "0.0.0.0" ] && port_listening; then
+            local _owner
+            _owner="$(port_owner 2>/dev/null)"
+            log_msg "警告：端口 ${PORT} 已被占用（${_owner:-未知进程}）→ 端口直连不可用；"
+            log_msg "      本次改为仅绑回环，飞牛统一网关入口不受影响。"
+            log_msg "      要启用 http://NAS:${PORT} 直连，请停用/卸载占用该端口的应用后重启本应用。"
+            BIND_HOST="127.0.0.1"
+        fi
+    else
+        log_msg "面板未配置密码 → dashboard 仅绑回环 127.0.0.1:${PORT}（仅飞牛网关可访问）"
+    fi
+
+    local CMD
+    CMD="cd '${SRC_DIR}' && exec env \
+HOME='${DATA_DIR}' \
+PYTHONPATH='${SRC_DIR}' \
+PYTHONUNBUFFERED=1 \
+PYTHONDONTWRITEBYTECODE=1 \
+HERMES_HOME='${DATA_DIR}' \
+HERMES_BUNDLED_SKILLS='${SRC_DIR}/skills' \
+HERMES_OPTIONAL_SKILLS='${SRC_DIR}/optional-skills' \
+HERMES_BUNDLED_PLUGINS='${SRC_DIR}/plugins' \
+HERMES_BUNDLED_LOCALES='${SRC_DIR}/locales' \
+HERMES_OPTIONAL_MCPS='${SRC_DIR}/optional-mcps' \
+HERMES_WEB_DIST='${WEB_DIST}' \
+HERMES_WRITE_SAFE_ROOT='${ws}' \
+HERMES_MANAGED_BY='trim-hermes-fnos' \
+HERMES_TUI_WS_ORPHAN_REAP_GRACE_S='300' \
+TMPDIR='${ws}/tmp' TMP='${ws}/tmp' TEMP='${ws}/tmp' \
+${NODE_ENV}
+${BROWSER_ENV}
+'${PY}' -m ${MODULE} dashboard --host '${BIND_HOST}' --port '${PORT}' --no-open --skip-build"
+
+    ### 顺序很关键：先 source 凭据脚本（在子 shell 里 export），再 exec env ——
+    ### `exec env` 会把这些变量原样继承给 python。
+    local RUNNER="${CMD}"
+    [ -n "${AUTH_ENV}" ] && RUNNER="${AUTH_ENV}; ${CMD}"
+
+    if [ "$(id -un)" = "${TRIM_USERNAME}" ]; then
+        bash -c "${RUNNER}" >> "${LOG_FILE}" 2>&1 &
+    else
+        runuser -u "${TRIM_USERNAME}" -- bash -c "${RUNNER}" >> "${LOG_FILE}" 2>&1 &
+    fi
+    printf "%s" "$!" > "${PID_FILE}"
+
+    # 网关代理：Unix Socket → 回环端口，剥前缀 + 发 X-Forwarded-Prefix。
+    # 目标端口由 gateway_upstream_port 决定：默认 desktop（9120），
+    # desktop 不可用时自动退回 dashboard（9119）—— 门户永远有东西可看。
+    if [ ! -f "${GATEWAY_PROXY}" ]; then
+        log_msg "启动失败：找不到 ${GATEWAY_PROXY}"
+        echo "缺少 gateway-proxy.py" > "${TRIM_TEMP_LOGFILE}"
+        return 1
+    fi
+    local UP_PORT UP_KIND
+    UP_PORT="$(gateway_upstream_port)"
+    if [ "${UP_PORT}" = "${WEBAPP_PORT}" ]; then UP_KIND="desktop"; else UP_KIND="dashboard"; fi
+    log_msg "统一网关 → 127.0.0.1:${UP_PORT}（${UP_KIND}）"
+    local GW_CMD
+    # HERMES_GATEWAY_DEBUG=1：把每个请求的路径与客户端 X-Forwarded-* 记进日志，
+    # 以及 HTML 改写结果。真机排查资源 404 时这是唯一的现场证据。
+    # 输出量很小（每请求一行），长期开启无妨。
+    GW_CMD="exec env \
+HERMES_APP_ROOT='${APP_DIR}' \
+HERMES_DATA_ROOT='${DATA_DIR}' \
+HERMES_CMD_MAIN='${SELF_PATH}' \
+HERMES_APP_CTL_DIR='${APP_CTL_DIR}' \
+HERMES_GATEWAY_SOCKET='${GATEWAY_SOCKET}' \
+HERMES_GATEWAY_PREFIX='${GATEWAY_PREFIX}' \
+HERMES_UPSTREAM_HOST='127.0.0.1' \
+HERMES_UPSTREAM_PORT='${UP_PORT}' \
+HERMES_UPSTREAM_KIND='${UP_KIND}' \
+HERMES_GATEWAY_DEBUG='1' \
+'${PY}' '${GATEWAY_PROXY}'"
+    if [ "$(id -un)" = "${TRIM_USERNAME}" ]; then
+        bash -c "${GW_CMD}" >> "${LOG_FILE}" 2>&1 &
+    else
+        runuser -u "${TRIM_USERNAME}" -- bash -c "${GW_CMD}" >> "${LOG_FILE}" 2>&1 &
+    fi
+
+    # 消息网关（Telegram / QQ / 飞书等）—— 缺陷 5：官方 trim.hermes 会起它，
+    # 本包原先漏了，导致「Gateway Status: Stopped」，消息平台开箱不可用。
+    #
+    # 由本脚本当 supervisor（--external-supervisor 的语义就是"退出后交还给
+    # manager 重启"）：gateway 退出就拉起，这样 dashboard 的「重启网关」才有意义
+    # （见下面 supervisor 循环）。
+    if ! start_gateway_supervisor "${ws}"; then
+        # 不阻断 dashboard 启动，但必须留下明确记录（否则表现为"应用正常、通道离线"）。
+        log_msg "警告：消息网关 supervisor 启动失败 —— 消息平台将不可用，请查看日志"
+    fi
+
+    # 就绪：TCP 回环监听 + Unix Socket
+    local i=0
+    while [ "${i}" -lt 90 ]; do
+        if port_listening && [ -S "${GATEWAY_SOCKET}" ]; then
+            log_msg "started, port ${PORT} + socket ${GATEWAY_SOCKET} (PID=$(cat "${PID_FILE}" 2>/dev/null))"
+            return 0
+        fi
+        pid_alive "$(read_pid)" || { log_msg "警告：Hermes 进程提前退出，详见日志"; return 1; }
+        sleep 1
+        i=$((i + 1))
+    done
+    if pid_alive "$(read_pid)" && [ -S "${GATEWAY_SOCKET}" ]; then
+        log_msg "started (slow), socket ready"
+        return 0
+    fi
+    if pid_alive "$(read_pid)"; then
+        log_msg "警告：端口/socket 暂未就绪但进程存活，交由应用中心继续探测"
+        return 0
+    fi
+    log_msg "警告：进程已退出且未就绪，请查看应用日志"
+    return 1
+}
+
+stop_process() {
+    log_msg "Stopping process ..."
+    # 进程识别用 hermes_pids（按 /proc/<pid>/exe + cmdline 过滤），
+    # 不依赖解释器路径——hermes update 拉起的进程用 <data>/tools/python-*，
+    # 与 PM venv 不是同一个解释器（实机 2026-11-09）。
+
+    ### TERM 后的等待秒数。
+    ### ⚠ 不能太短：gateway 收到 TERM 后要做优雅 drain（断开平台适配器、
+    ###   flush 状态），多 profile 时实测可超 12s。被 KILL 就走不完退出路径，
+    ###   下次启动报 "Previous gateway life exited UNCLEANLY"（实机 2026-11-05）。
+    ###   可用环境变量 HERMES_STOP_TIMEOUT 覆盖，默认 30s。
+    local stop_timeout="${HERMES_STOP_TIMEOUT:-30}"
+    case "${stop_timeout}" in ''|*[!0-9]*) stop_timeout=30 ;; esac
+
+    local pid
+    pid="$(read_pid)"
+    if [ -n "${pid}" ]; then
+        if pid_alive "${pid}"; then
+            log_msg "send TERM signal to PID:${pid} ..."
+            kill -TERM "${pid}" 2>/dev/null || true
+            local count=0
+            while pid_alive "${pid}" && [ "${count}" -lt "${stop_timeout}" ]; do
+                sleep 1
+                count=$((count + 1))
+            done
+            if pid_alive "${pid}"; then
+                log_msg "send KILL signal to PID:${pid} ..."
+                kill -KILL "${pid}" 2>/dev/null || true
+            fi
+        else
+            log_msg "pid ${pid} 已不存在"
+        fi
+        rm -f "${PID_FILE}"
+    fi
+    # 停止时删掉凭据启动脚本：下次启动重新从 .env 生成，避免残留旧密码。
+    rm -f "${AUTH_ENV_FILE}" 2>/dev/null || true
+
+    # 先停 gateway supervisor：删 want 文件 → 它不再拉起 gateway，循环自然退出。
+    # 必须在清理进程之前做，否则 supervisor 会把我们刚杀掉的 gateway 又拉起来。
+    rm -f "${GATEWAY_WANT_FILE}"
+    rm -f "${GATEWAY_PID_FILE}"
+
+    ### ⚠ 等 gateway 优雅退出（这是 P2 修复的关键）。
+    ### gateway 收到 TERM 后要 drain（断开平台适配器、flush 状态），多 profile
+    ### 实测 6.4s+。此前 stop 流程只给了 ~2.5s 就 KILL → 下次启动报
+    ### "Previous gateway life exited UNCLEANLY"。
+    ### gateway 收 TERM 的途径有二：supervisor 的 trap、兜底 pkill。
+    ### 这里统一：现在就对 gateway 发 TERM（幂等），然后等它退出（受 stop_timeout 约束），
+    ### 确认退出（或超时 KILL）之后才动 supervisor。
+    if [ -n "$(hermes_pids gateway)" ]; then
+        log_msg "send TERM to gateway (drain, up to ${stop_timeout}s) ..."
+        hermes_pids gateway | xargs -r kill -TERM 2>/dev/null || true
+        local gcount=0
+        while [ -n "$(hermes_pids gateway)" ] && [ "${gcount}" -lt "${stop_timeout}" ]; do
+            sleep 1
+            gcount=$((gcount + 1))
+        done
+        if [ -n "$(hermes_pids gateway)" ]; then
+            log_msg "gateway ${stop_timeout}s 未退出（drain 未完成），send KILL"
+            hermes_pids gateway | xargs -r kill -KILL 2>/dev/null || true
+        else
+            log_msg "gateway 已优雅退出（${gcount}s）"
+        fi
+    fi
+
+    # 兜底：dashboard 会 spawn 子进程（pty/session reaper），runuser 包装导致
+    # pidfile 记的是 wrapper 的 PID，所以按 exe+cmdline 兜底清理。
+    if own_pids > /dev/null 2>&1; then
+        log_msg "清理残留进程 (hermes_pids / ${GATEWAY_PATTERN})"
+        hermes_pids any | xargs -r kill -TERM 2>/dev/null || true
+        pkill -TERM -f -- "${GATEWAY_PATTERN}" 2>/dev/null || true
+        # 给兜底命中的进程同样的 drain 时间（它们可能刚收到 TERM）
+        local wait_left="${stop_timeout}"
+        while [ "${wait_left}" -gt 0 ] && own_pids > /dev/null 2>&1; do
+            sleep 1
+            wait_left=$((wait_left - 1))
+        done
+        hermes_pids any | xargs -r kill -KILL 2>/dev/null || true
+        pkill -KILL -f -- "${GATEWAY_PATTERN}" 2>/dev/null || true
+    fi
+    # supervisor 循环体本身（bash 跑 gateway_supervisor_loop）也按 cmd/main 路径兜底。
+    # kill_supervisors 同时覆盖 exec 形态与历史遗留的 fork 子 shell（缺陷 B）。
+    # ⚠ 必须在 gateway 退出【之后】再杀 supervisor：supervisor 的 trap 会 TERM
+    #   自己的 gateway 子进程，若它先死而 gateway 还在 drain，gateway 就成了
+    #   无人等待的孤儿，只能被后面的 KILL 打断 → UNCLEANLY。
+    kill_supervisors
+    sleep 1
+    kill_supervisors   # 二次确保 fork 子 shell 也被清掉
+    rm -f "${GATEWAY_SOCKET}"
+
+    log_msg "process stopped"
+    return 0
+}
+
+status() {
+    # 进程识别已改用 hermes_pids（按 /proc/<pid>/exe 过滤），无需 PATTERN。
+    local pid
+    pid="$(read_pid)"
+    if [ -n "${pid}" ] && pid_alive "${pid}"; then
+        return 0
+    fi
+    # pidfile 所指进程确实不存在才清理；权限受限（读不到 cmdline）一律留着
+    if [ -n "${pid}" ] && [ ! -d "/proc/${pid}" ]; then
+        rm -f "${PID_FILE}"
+    fi
+    # pidfile 丢了但进程还在（异常重启后常见）——重新认领，避免 stop 失效
+    pid="$(own_pids | head -n 1)"
+    if [ -n "${pid}" ] && pid_alive "${pid}"; then
+        printf "%s" "${pid}" > "${PID_FILE}" 2>/dev/null || true
+        return 0
+    fi
+    return 1
+}
+
+### 在线更新：直接用上游 `hermes update`。
+### 源码在 ${SRC_DIR}（安装期 git clone，带 .git）→ sealed_steward() 判定为
+### git 安装 → 允许就地更新。不再需要自研的 hermes-update.py。
+### 用法：main update {check|apply}
+do_update() {
+    local py
+    py="$(pm_venv_python)"
+    if [ -z "${py}" ] || [ ! -x "${py}" ]; then
+        echo "运行时不可用：PM 环境未就绪" >&2
+        return 1
+    fi
+    local sub="${1:-check}"
+    case "${sub}" in
+        check|status) exec env HOME="${DATA_DIR}" HERMES_HOME="${DATA_DIR}" \
+                          PYTHONPATH="${SRC_DIR}" "${py}" -m hermes_cli.main update --check ;;
+        apply|"")     exec env HOME="${DATA_DIR}" HERMES_HOME="${DATA_DIR}" \
+                          PYTHONPATH="${SRC_DIR}" "${py}" -m hermes_cli.main update ;;
+        *)            echo "用法：main update {check|apply}" >&2; return 1 ;;
+    esac
+}
+
+### 单独重启消息网关（供代理的重启端点调用）：
+### 删 want 文件让 supervisor 循环退出，再写回 want 文件 + 杀掉当前 gateway，
+### supervisor 会自动拉起新的。不动 dashboard / 代理。
+### 防重入锁（缺陷 E）：gateway-{restart,start,stop} 全程无锁、restart 耗时可达
+### 15s+，面板连点或前端超时重试会并发进入 → 起出多份 supervisor。flock 串行化。
+### ⚠ 无 flock 时退化为"无锁"而非"直接返回"：否则漏装 util-linux 的机器上整个
+### 操作会变成静默 no-op。每次调用是独立进程，复用同一个 fd 200 没问题。
+acquire_gateway_lock() {
+    command -v flock > /dev/null 2>&1 || return 0
+    mkdir -p "${TRIM_PKGVAR}"
+    exec 200>"${TRIM_PKGVAR}/gateway-restart.lock" || return 0
+    flock -n 200 || return 1
+    return 0
+}
+
+restart_gateway() {
+    acquire_gateway_lock || { log_msg "gateway-restart 已在执行中，忽略本次重复调用"; return 0; }
+
+    local ws
+    ws="$(resolve_workspace)"
+
+    # 停：删 want → 杀 gateway → 等 supervisor 退出。
+    # node_env 不再在这里算：supervisor 循环体自行解析 HERMES_NODE（修缺陷 D）。
+    rm -f "${GATEWAY_WANT_FILE}"
+    local gpid
+    gpid="$(head -n 1 "${GATEWAY_PID_FILE}" 2>/dev/null | tr -d '[:space:]')"
+    [ -n "${gpid}" ] && kill -TERM "${gpid}" 2>/dev/null || true
+    hermes_pids gateway | xargs -r kill -TERM 2>/dev/null || true
+    local i=0
+    while [ "${i}" -lt 15 ]; do
+        [ -n "$(hermes_pids gateway)" ] || break
+        sleep 1
+        i=$((i + 1))
+    done
+    hermes_pids gateway | xargs -r kill -KILL 2>/dev/null || true
+
+    # 起：写回 want → 重启 supervisor（start_gateway_supervisor 自带单例清理）
+    start_gateway_supervisor "${ws}" || {
+        log_msg "gateway restart 失败：supervisor 未启动"
+        return 1
+    }
+    # 不再无条件宣告成功：等 gateway 进程真正出现（最多 10s）。
+    # 原先这里直接 return 0，而 supervisor 可能因日志不可写等秒退 →
+    # 面板显示「已重启」但通道实际离线（实机报告 §4.3，最危险的一处）。
+    local n=0
+    while [ "${n}" -lt 10 ]; do
+        if [ -n "$(hermes_pids gateway)" ]; then
+            log_msg "gateway restart 完成"
+            return 0
+        fi
+        sleep 1
+        n=$((n + 1))
+    done
+    log_msg "gateway restart 失败：10s 内未见 gateway 进程"
+    return 1
+}
+
+### 仅启动消息网关（不停 dashboard / 代理）。供代理的 /api/gateway/start 调用。
+start_gateway_only() {
+    acquire_gateway_lock || { log_msg "gateway 操作已在执行中，忽略本次 start"; return 0; }
+    local ws
+    ws="$(resolve_workspace)"
+    if [ -f "${GATEWAY_WANT_FILE}" ] && [ -n "$(hermes_pids gateway)" ]; then
+        log_msg "gateway 已在运行"
+        return 0
+    fi
+    start_gateway_supervisor "${ws}" || {
+        log_msg "gateway start 失败：supervisor 未启动"
+        return 1
+    }
+    log_msg "gateway start 完成"
+    return 0
+}
+
+### 仅停止消息网关（不停 dashboard / 代理）。供代理的 /api/gateway/stop 调用。
+stop_gateway_only() {
+    acquire_gateway_lock || { log_msg "gateway 操作已在执行中，忽略本次 stop"; return 0; }
+    rm -f "${GATEWAY_WANT_FILE}"
+    local gpid
+    gpid="$(head -n 1 "${GATEWAY_PID_FILE}" 2>/dev/null | tr -d '[:space:]')"
+    [ -n "${gpid}" ] && kill -TERM "${gpid}" 2>/dev/null || true
+    hermes_pids gateway | xargs -r kill -TERM 2>/dev/null || true
+    local i=0
+    while [ "${i}" -lt 15 ]; do
+        [ -n "$(hermes_pids gateway)" ] || break
+        sleep 1
+        i=$((i + 1))
+    done
+    hermes_pids gateway | xargs -r kill -KILL 2>/dev/null || true
+    # 显式清 supervisor：want 已删、gateway 已杀，它没有需要优雅清理的东西；
+    # 且它可能正卡在退避 sleep（TERM 的 trap 要等 sleep 结束才跑，最长 30s）→ 用 KILL 立即生效。
+    kill_supervisors KILL
+    rm -f "${GATEWAY_PID_FILE}"
+    log_msg "gateway stop 完成"
+    return 0
+}
+
+case "$1" in
+    start)   start_process ;;
+    stop)    stop_process ;;
+    restart) stop_process; sleep 1; start_process ;;
+    status)  if status; then exit 0; else exit 3; fi ;;
+    update)  shift; do_update "${1:-status}" ;;
+    gateway-restart) restart_gateway ;;
+    gateway-start)   start_gateway_only ;;
+    gateway-stop)    stop_gateway_only ;;
+    # 内部：被 runuser 以应用用户身份拉起的 supervisor 循环体
+    __gateway_supervisor) shift; gateway_supervisor_loop "$@" ;;
+    *)
+        # 平台可能传入我们不认识的子命令。静默 exit 1 会让界面显示
+        # 「执行脚本出错且原因未知」（实机报告 C2 的建议③）——先留痕再失败。
+        log_msg "未知子命令：'${1:-<空>}'（只接受 start/stop/restart/status/update/gateway-*/__gateway_supervisor）"
+        echo "未知子命令：${1:-<空>}" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
+        exit 1 ;;
+esac

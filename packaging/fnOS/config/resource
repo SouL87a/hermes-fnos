@@ -1,0 +1,18 @@
+{
+  "data-share": {
+    "shares": [
+      {
+        "name": "hermes"
+      },
+      {
+        "name": "hermes/workspace"
+      }
+    ]
+  },
+  "usr-local-linker": {
+    "bin": [
+      "bin/hermes",
+      "bin/rg"
+    ]
+  }
+}
