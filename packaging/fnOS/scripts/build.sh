@@ -510,6 +510,10 @@ if [ -f "${SRC}/apps/desktop/scripts/build-webapp.mjs" ]; then
     fi
     [ -f "${SRC}/apps/desktop/dist-webapp/index.html" ] \
         || { echo "✗ desktop bundle 未产出 index.html"; exit 1; }
+    # ⚠ 必须先清空：cp -r 是叠加拷贝，不清会把上一次构建的旧 assets 留下来。
+    #   2026-12-09 v1.0.0 实测：0.23.5 的 dist-webapp 残留 + 新版构建 → assets 里
+    #   出现两份 19.5MB 的 shiki-*.js（1983 vs CI 的 1190 个文件），包体虚胖 6.6MB。
+    rm -rf "${RT}/webapp_dist"
     mkdir -p "${RT}/webapp_dist"
     cp -r "${SRC}/apps/desktop/dist-webapp/." "${RT}/webapp_dist/"
     echo "[build] webapp_dist ✓ ($(du -sh "${RT}/webapp_dist" | cut -f1), $(ls "${RT}/webapp_dist/assets" 2>/dev/null | wc -l) 个资源)"
