@@ -184,9 +184,17 @@ else
     if [ "${SIZE}" -gt 272629760 ]; then
         fail "档位B 体积 $(du -h "${FPK}" | cut -f1) 超过 260MB —— wheelhouse/Python 预置异常膨胀"
     fi
-    for need in runtime/python.tar.gz runtime/requirements.lock; do
-        grep -qx -- "$need" <<<"${A}" || fail "档位B 缺少 ${need}"
-    done
+    # requirements.lock 与 wheelhouse 是 B 档的本体（离网 pip install 用）。
+    # CPython 压缩包【不再强制】：build.sh 默认跳过，由应用中心 install_dep_apps
+    # =python314 提供；只有 HERMES_PRESET_PYTHON=1 的离网兜底包才塞 python.tar.gz。
+    # 2026-12-09 v1.0.0 适配时实测：build.sh 明确打印"跳过 CPython 预置"，
+    # 而这里硬断言必须有，导致 B 档永久校验失败。
+    grep -qx -- 'runtime/requirements.lock' <<<"${A}" || fail "档位B 缺少 runtime/requirements.lock"
+    if grep -qx -- 'runtime/python.tar.gz' <<<"${A}"; then
+        ok "档位B：包含离网兜底 CPython（HERMES_PRESET_PYTHON=1）"
+    else
+        ok "档位B：CPython 由应用中心 python314 提供（未预置，符合默认策略）"
+    fi
     if ! grep -q '^runtime/wheelhouse/' <<<"${A}"; then
         fail "档位B 缺少 runtime/wheelhouse/"
     fi
