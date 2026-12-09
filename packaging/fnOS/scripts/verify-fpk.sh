@@ -67,23 +67,25 @@ X="$(mktemp -d)"
 trap 'rm -rf "${X}"' EXIT
 tar -xzf "${FPK}" -C "${X}" app.tgz manifest cmd/main cmd/install_callback \
                    wizard/install wizard/config
-A="$(tar -tzf "${X}/app.tgz")"
+# 归一化：fnpack 打的 app.tgz 条目没有 ./ 前缀，build.sh 手动 tar 的有。
+# 断言统一按「无前缀」比较，否则换打包路径就整片误报（2026-12-09 实测）。
+A="$(tar -tzf "${X}/app.tgz" | sed 's#^\./##')"
 
 # ── app.tgz 必须含的安装期组件 ────────────────────────────
-for need in ./scripts/install-runtime.sh ./gateway-proxy.py ./envfile.sh \
-            ./ui/config ./bin/hermes ./runtime/web_dist/index.html \
-            ./runtime/install-stamp.json ./upstream-ref; do
+for need in scripts/install-runtime.sh gateway-proxy.py envfile.sh \
+            ui/config bin/hermes-desktop runtime/web_dist/index.html \
+            runtime/install-stamp.json upstream-ref; do
     grep -qx -- "$need" <<<"${A}" || fail "app.tgz 缺少 ${need}"
 done
 
 # ── app.tgz 不得包含的东西（两档都必须在安装期获取）──────
-if grep -qE '^\./runtime/(python|hermes)/' <<<"${A}"; then
+if grep -qE '^runtime/(python|hermes)/' <<<"${A}"; then
     fail "app.tgz 仍含 runtime/python 或源码树"
 fi
-if grep -qx -- './runtime/deps.txt' <<<"${A}"; then
+if grep -qx -- 'runtime/deps.txt' <<<"${A}"; then
     fail "app.tgz 仍含 deps.txt"
 fi
-if grep -qx -- './hermes-update.py' <<<"${A}"; then
+if grep -qx -- 'hermes-update.py' <<<"${A}"; then
     fail "app.tgz 仍含 hermes-update.py（已改用上游 hermes update）"
 fi
 
@@ -92,8 +94,8 @@ fi
 # 上游 < v0.22.6 没有 webapp 能力，此时允许缺失（cmd/main 会自动退回 dashboard）。
 # ⚠ 必须预置：本包的门户默认指向 desktop，没有 bundle 就等于退回 dashboard，
 #   与"默认进 desktop"的需求不符。上游 v0.22.7 已带 webapp，构建期必须产出它。
-if grep -q '^\./runtime/webapp_dist/index\.html$' <<<"${A}"; then
-    grep -q '^\./runtime/webapp_dist/assets/' <<<"${A}" \
+if grep -q '^runtime/webapp_dist/index\.html$' <<<"${A}"; then
+    grep -q '^runtime/webapp_dist/assets/' <<<"${A}" \
         || fail "webapp_dist 缺 assets/（bundle 不完整）"
     ok "desktop bundle 已预置"
 else
@@ -101,8 +103,8 @@ else
 fi
 
 # ── manifest 关键字段 ─────────────────────────────────────
-grep -q '^service_port[[:space:]]*=[[:space:]]*9119' "${X}/manifest" \
-    || fail "manifest 缺少 service_port = 9119"
+grep -q '^service_port[[:space:]]*=[[:space:]]*9220' "${X}/manifest" \
+    || fail "manifest 缺少 service_port = 9220"
 grep -q '^checkport[[:space:]]*=[[:space:]]*true' "${X}/manifest" \
     || fail "manifest 缺少 checkport"
 # 应用信息：发布者仍是 soul87，其余归 Hermes 官方
@@ -168,12 +170,12 @@ if [ "${PRESET}" = "A" ]; then
         fail "在线版体积 $(du -h "${FPK}" | cut -f1) 超过 110MB —— 疑似又把运行时打包进去了"
     fi
     # 反向断言：A 版绝不能预置这些（预置了就说明 preset 判断失效）
-    for f in ./runtime/python.tar.gz ./runtime/requirements.lock; do
+    for f in runtime/python.tar.gz runtime/requirements.lock; do
         if grep -qx -- "$f" <<<"${A}"; then
             fail "在线版不应含 ${f}（preset 判断可能失效）"
         fi
     done
-    if grep -q '^\./runtime/wheelhouse/' <<<"${A}"; then
+    if grep -q '^runtime/wheelhouse/' <<<"${A}"; then
         fail "在线版不应含 wheelhouse（preset 判断可能失效）"
     fi
     ok "档位 A：未预置运行时，体积 $(du -h "${FPK}" | cut -f1)（上限 110MB）"
@@ -185,12 +187,12 @@ else
     for need in ./runtime/python.tar.gz ./runtime/requirements.lock; do
         grep -qx -- "$need" <<<"${A}" || fail "档位B 缺少 ${need}"
     done
-    if ! grep -q '^\./runtime/wheelhouse/' <<<"${A}"; then
+    if ! grep -q '^runtime/wheelhouse/' <<<"${A}"; then
         fail "档位B 缺少 runtime/wheelhouse/"
     fi
 
     # 真正解出 wheelhouse 看内容 —— 这是 Pillow 冲突修复的回归守卫。
-    if tar -xzf "${X}/app.tgz" -C "${X}" ./runtime/wheelhouse ./runtime/requirements.lock 2>/dev/null; then
+    if tar -xzf "${X}/app.tgz" -C "${X}" runtime/wheelhouse runtime/requirements.lock 2>/dev/null; then
         WH="${X}/runtime/wheelhouse"
         NW=$(ls "${WH}" 2>/dev/null | wc -l)
         if [ "${NW}" -eq 0 ]; then
