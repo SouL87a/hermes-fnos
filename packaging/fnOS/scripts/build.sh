@@ -904,7 +904,11 @@ if [ -n "${FNPACK}" ]; then
     if [ -n "${FNPACK_KEY:-}" ] && [ -n "${FNPACK_CRT:-}" ]; then
         SIGN_ARGS=(--key "$(winpath "${FNPACK_KEY}")" --cert "$(winpath "${FNPACK_CRT}")")
         echo "[build] 签名：使用 FNPACK_KEY / FNPACK_CRT"
-    elif "${FNPACK}" cert status > /dev/null 2>&1; then
+    elif "${FNPACK}" cert status 2>/dev/null | grep -qi 'certificate is ready'; then
+        # ⚠ 不能用退出码判断：fnpack 1.3.4 的 `cert status` 在【未配置证书】时
+        #   同样返回 0，只在 stdout 写 "Developer certificate is not configured."。
+        #   曾因此误判为「已有证书」→ 不加 --nosign → 打包末尾才报
+        #   "Packing failed. Developer certificate is not configured."（2026-12-09 CI 复现）。
         echo "[build] 签名：使用 fnpack 本地已导入的证书"
     else
         SIGN_ARGS=(--nosign)
