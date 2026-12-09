@@ -26,7 +26,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_DIR="$(cd "${HERE}/.." && pwd)"                 # packaging/fnOS
 REPO="$(cd "${PKG_DIR}/../.." && pwd)"              # 仓库根
-APP="hermes"
+APP="hermes-desktop"
 
 DIST="${PKG_DIR}/dist"
 STAGE="${PKG_DIR}/.build-staging/${APP}"            # 交给 fnpack 的目录
@@ -148,6 +148,31 @@ fi
 [ -d "${SRC}/hermes_cli" ] || { echo "✗ 源码树无效：${SRC}"; exit 1; }
 echo "[build] 源码树：${SRC} ($(cd "${SRC}" && git rev-parse --short HEAD 2>/dev/null || echo '?'))"
 
+# ⚠ 版本一致性闸门（2026-12-09 事故回归）：.src 目录一旦存在，上面就【不会】重新
+#   克隆——之前 upstream.version 升到 v0.23.5、树却停在 v0.23.4，于是包声明 0.23.5、
+#   前端产物却来自 0.23.4（后端安装时又拉 0.23.5 → 前后端版本错位）。
+if [ -n "${UPSTREAM_REF_V}" ] && [ -d "${SRC}/.git" ]; then
+    _have="$(git -C "${SRC}" describe --tags 2>/dev/null || echo '?')"
+    if [ "${_have}" != "${UPSTREAM_REF_V}" ]; then
+        echo "[build] 源码树版本不符（${_have} ≠ ${UPSTREAM_REF_V}），切换…"
+        if ! git -C "${SRC}" fetch --depth 1 --force origin \
+                 "refs/tags/${UPSTREAM_REF_V}:refs/tags/${UPSTREAM_REF_V}" >/dev/null 2>&1 \
+           && ! git -C "${SRC}" fetch --depth 1 --force origin "${UPSTREAM_REF_V}" >/dev/null 2>&1; then
+            echo "[build] ✗ 拉取 ${UPSTREAM_REF_V} 失败"; exit 1
+        fi
+        git -C "${SRC}" checkout -f --detach "refs/tags/${UPSTREAM_REF_V}" >/dev/null 2>&1 \
+            || git -C "${SRC}" checkout -f --detach "${UPSTREAM_REF_V}" >/dev/null 2>&1 \
+            || { echo "[build] ✗ 切到 ${UPSTREAM_REF_V} 失败"; exit 1; }
+        _now="$(git -C "${SRC}" describe --tags 2>/dev/null || echo '?')"
+        [ "${_now}" = "${UPSTREAM_REF_V}" ] || { echo "[build] ✗ 切换后仍不符：${_now}"; exit 1; }
+        echo "[build] ✓ 源码树已切到 ${UPSTREAM_REF_V} ($(git -C "${SRC}" rev-parse --short HEAD))"
+        # 源码换了 → 前端依赖与产物都可能过期，强制重装/重建
+        rm -rf "${SRC}/node_modules/.vite" 2>/dev/null || true
+    else
+        echo "[build] ✓ 源码树版本一致（${_have}）"
+    fi
+fi
+
 # ── 干净重建 ─────────────────────────────────────────────────
 rm -rf "${STAGE}"
 mkdir -p "${STAGE}" "${APP_DIR}" "${DIST}" "${RT}"
@@ -201,39 +226,45 @@ echo "${UPSTREAM_REF_V:-v0.22.5}" > "${APP_DIR}/upstream-ref"
 
 # ── 3b. 档位 B 预置（--preset B）────────────────────────────
 # 在线版（默认）安装期要下 ~900 MB（uv 16M + 源码 60M + Python 73M + 依赖 venv）。
-# 档位 B 把其中最大的两块打进 fpk：
-#   · Python 压缩包（~73 MB）→ 安装期解压到 <data>/pythons，uv python find 直接命中
-#   · wheelhouse（~50 MB）  → PM 解析后 uv 从本地装 wheel（仍需 git 做 universal 解析）
+# 档位 B 把最大的一块打进 fpk：
+#   · wheelhouse（~50 MB）→ PM 解析后 uv 从本地装 wheel（仍需 git 做 universal 解析）
+# CPython 不再预置：manifest 的 install_dep_apps=python314 会让应用中心装好
+# Python 3.14，install-runtime 直接复用（省 73 MB 包体 + 73 MB 下载）。
+# 需要离网兜底时设 HERMES_PRESET_PYTHON=1，把 CPython 压缩包也塞进包。
 # 收益：安装期下载 900 MB → ~60 MB（只剩源码 clone，保留 .git 与 hermes update）
-# 代价：fpk 4 MB → ~130 MB
+# 代价：fpk 4 MB → ~55 MB（含 CPython 时 ~130 MB）
 if [ "${PRESET}" = "B" ]; then
-    echo "[build] 档位 B：预置 Python 压缩包 + wheelhouse"
-    PY_VERSION="${HERMES_PY_VERSION:-}"
-    PBS_TAG="${HERMES_PBS_TAG:-}"
-    if [ -z "${PY_VERSION}" ] || [ -z "${PBS_TAG}" ]; then
-        # 与 PM 的锁定版本对齐：从源码树的 pm/lock.json 读（如 "3.14.9+20261021"）
-        [ -n "${STAMP_PY}" ] || { echo "✗ 缺 python 用于解析 pm/lock.json"; exit 1; }
-        LOCKED="$("${STAMP_PY}" -c "
-import json,sys
-d=json.load(open(sys.argv[1],encoding='utf-8'))
-print(d['packages']['python']['version'])" "${SRC}/pm/lock.json" 2>/dev/null || true)"
-        [ -n "${LOCKED}" ] || { echo "✗ 无法从 pm/lock.json 读 Python 版本"; exit 1; }
-        PY_VERSION="${PY_VERSION:-${LOCKED%%+*}}"
-        PBS_TAG="${PBS_TAG:-${LOCKED##*+}}"
-    fi
-    echo "[build]   预置 Python ${PY_VERSION}+${PBS_TAG}（与 pm/lock.json 对齐）"
+    echo "[build] 档位 B：预置 wheelhouse（CPython 由应用中心 python314 提供）"
+    if [ "${HERMES_PRESET_PYTHON:-0}" = "1" ]; then
+        PY_VERSION="${HERMES_PY_VERSION:-}"
+        PBS_TAG="${HERMES_PBS_TAG:-}"
+        if [ -z "${PY_VERSION}" ] || [ -z "${PBS_TAG}" ]; then
+            # 与 PM 的锁定版本对齐：从源码树的 pm/lock.json 读（如 "3.14.9+20261021"）
+            [ -n "${STAMP_PY}" ] || { echo "✗ 缺 python 用于解析 pm/lock.json"; exit 1; }
+            LOCKED="$("${STAMP_PY}" -c "
+    import json,sys
+    d=json.load(open(sys.argv[1],encoding='utf-8'))
+    print(d['packages']['python']['version'])" "${SRC}/pm/lock.json" 2>/dev/null || true)"
+            [ -n "${LOCKED}" ] || { echo "✗ 无法从 pm/lock.json 读 Python 版本"; exit 1; }
+            PY_VERSION="${PY_VERSION:-${LOCKED%%+*}}"
+            PBS_TAG="${PBS_TAG:-${LOCKED##*+}}"
+        fi
+        echo "[build]   预置 Python ${PY_VERSION}+${PBS_TAG}（与 pm/lock.json 对齐）"
 
-    PBS_TGZ="${PBS_CACHE}/cpython-${PY_VERSION}-${PBS_TRIPLE}.tar.gz"
-    if [ ! -f "${PBS_TGZ}" ]; then
-        PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_TAG}/cpython-${PY_VERSION}+${PBS_TAG}-${PBS_TRIPLE}-install_only.tar.gz"
-        PBS_URL="${HERMES_GH_MIRROR:+${HERMES_GH_MIRROR}/}${PBS_URL}"
-        echo "[build]   下载 PBS → ${PBS_URL}"
-        curl -fL --retry 3 -o "${PBS_TGZ}.part" "${PBS_URL}" \
-            && mv "${PBS_TGZ}.part" "${PBS_TGZ}" \
-            || { rm -f "${PBS_TGZ}.part"; echo "✗ PBS 下载失败"; exit 1; }
+        PBS_TGZ="${PBS_CACHE}/cpython-${PY_VERSION}-${PBS_TRIPLE}.tar.gz"
+        if [ ! -f "${PBS_TGZ}" ]; then
+            PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_TAG}/cpython-${PY_VERSION}+${PBS_TAG}-${PBS_TRIPLE}-install_only.tar.gz"
+            PBS_URL="${HERMES_GH_MIRROR:+${HERMES_GH_MIRROR}/}${PBS_URL}"
+            echo "[build]   下载 PBS → ${PBS_URL}"
+            curl -fL --retry 3 -o "${PBS_TGZ}.part" "${PBS_URL}" \
+                && mv "${PBS_TGZ}.part" "${PBS_TGZ}" \
+                || { rm -f "${PBS_TGZ}.part"; echo "✗ PBS 下载失败"; exit 1; }
+        fi
+        cp "${PBS_TGZ}" "${RT}/python.tar.gz"
+        echo "[build]   python.tar.gz ✓ ($(du -h "${RT}/python.tar.gz" | cut -f1))"
+    else
+        echo "[build]   跳过 CPython 预置（install_dep_apps=python314 提供；离网兜底才设 HERMES_PRESET_PYTHON=1）"
     fi
-    cp "${PBS_TGZ}" "${RT}/python.tar.gz"
-    echo "[build]   python.tar.gz ✓ ($(du -h "${RT}/python.tar.gz" | cut -f1))"
 
     # wheelhouse：从源码树的 uv.lock 导出精确依赖再下载（与 PM 同一解析结果）
     echo "[build]   导出依赖清单…"
@@ -346,8 +377,15 @@ except Exception:
         #   ⚠ pnpm 用 --frozen-lockfile 对应 npm ci。
         # 先落日志再判退出码：CI 上失败时这是唯一诊断来源。
         _pnpm_log="${PBS_CACHE}/pnpm-install.log"
+        # HERMES_SKIP_NATIVE=1：跳过 install scripts（原生模块编译）。
+        # 用途：构建机没有 C/C++ 工具链时（如 fnOS 无 gcc/g++，node-pty 的
+        # `node scripts/prebuild.js || node-gyp rebuild` 必挂）。本包只分发
+        # 前端产物（web_dist / webapp_dist），不打包 node_modules，所以跳过
+        # 原生编译对产物无影响。
+        local -a _pn=()
+        [ "${HERMES_SKIP_NATIVE:-0}" = "1" ] && _pn+=(--ignore-scripts)
         set +e
-        ( cd "${SRC}" && pnpm install --frozen-lockfile --trust-lockfile "${_reg[@]}" ) \
+        ( cd "${SRC}" && pnpm install --frozen-lockfile --trust-lockfile "${_pn[@]}" "${_reg[@]}" ) \
             > "${_pnpm_log}" 2>&1
         local rc=$?
         set -e
@@ -409,18 +447,35 @@ sys.exit(0 if _build_web_ui(Path('${SRC}') / 'web', fatal=True) else 1)
     fi
     [ -f "${SRC}/hermes_cli/web_dist/index.html" ] \
         || { echo "✗ 前端构建未产出 hermes_cli/web_dist/index.html"; exit 1; }
+    # ⚠ 前缀一致性断言：manifest 的 gatewayPrefix 必须等于前端编译期的 base。
+    # 2026-12-09 改名 hermes → hermes-desktop 时，web-build.mjs 的 BASE 漏改，
+    # 产物仍是 /app/hermes/ 而 build.sh 只检查「有前缀」→ 构建绿、装上白屏。
+    # 这里按 manifest 里的 gatewayPrefix 反查，对不上直接失败。
+    _gw_prefix="$(sed -n 's/^gatewayPrefix[[:space:]]*=[[:space:]]*//p' "${PKG_DIR}/manifest" | tr -d '[:space:]')"
+    [ -n "${_gw_prefix}" ] || { echo "✗ manifest 缺 gatewayPrefix"; exit 1; }
+    if ! grep -q "${_gw_prefix}/assets/" "${SRC}/hermes_cli/web_dist/index.html"; then
+        echo "✗ 前端 base 与 manifest 不一致：产物里找不到 ${_gw_prefix}/assets/"
+        echo "  最近一次产物引用：$(grep -oE '(src|href)="[^"]*assets/[^"]*"' "${SRC}/hermes_cli/web_dist/index.html" | head -1)"
+        echo "  检查 scripts/web-build.mjs 的 BASE 是否与 manifest 同步"
+        exit 1
+    fi
+    echo "[build] ✓ 前端 base 与 manifest 一致：${_gw_prefix}/"
     cp -r "${SRC}/hermes_cli/web_dist" "${RT}/web_dist"
 fi
 [ -f "${RT}/web_dist/index.html" ] || { echo "✗ 缺 web_dist/index.html"; exit 1; }
 
-# 端口直连（http://NAS:9119）需要：产物里的 /app/hermes/assets/… 能落到真实文件。
-# 前端按 base=/app/hermes/ 构建，而 dashboard 只挂 /assets；经飞牛网关时代理会剥前缀，
+# 端口直连（http://NAS:<service_port>）需要：产物里的 <gatewayPrefix>/assets/… 能落到真实文件。
+# 前端按 base=<gatewayPrefix>/ 构建，而 dashboard 只挂 /assets；经飞牛网关时代理会剥前缀，
 # 直连时不会 → 命中 SPA 兜底路由、以 text/html 返回 → module 脚本被 MIME 拒绝 → 白屏
 # （2026-11-02 实机报告）。给前缀建一个指向自身的软链即可。
 # ⚠ 打包与运行期都要有：cmd/main 启动时补一次（幂等）。
 mkdir -p "${RT}/web_dist/app"
-ln -sfn .. "${RT}/web_dist/app/hermes"
-echo "[build] web_dist ✓ ($(du -sh "${RT}/web_dist" | cut -f1))，已建 /app/hermes 前缀别名"
+# 前缀别名必须跟随 manifest 的 gatewayPrefix（改名后仍写死 app/hermes 会让直连 404）
+_WEB_SEG="$(sed -n 's/^gatewayPrefix[[:space:]]*=[[:space:]]*//p' "${PKG_DIR}/manifest" | tr -d '[:space:]')"
+_WEB_SEG="${_WEB_SEG##*/}"
+mkdir -p "${RT}/web_dist/app" 2>/dev/null || true
+ln -sfn .. "${RT}/web_dist/app/${_WEB_SEG}"
+echo "[build] web_dist ✓ ($(du -sh "${RT}/web_dist" | cut -f1))，已建 /app/${_WEB_SEG} 前缀别名"
 
 # 把前端构建脚本随包分发 —— 在线更新重建 web_dist 时需要它注入 /app/hermes 前缀，
 # 否则会走上游 npm run build（不带 base）→ 前缀丢失 → 白屏。
@@ -475,6 +530,16 @@ cp "${HERE}/envfile.sh" "${APP_DIR}/envfile.sh"
 mkdir -p "${APP_DIR}/scripts"
 cp "${HERE}/install-runtime.sh" "${APP_DIR}/scripts/install-runtime.sh"
 chmod 755 "${APP_DIR}/scripts/install-runtime.sh"
+# pm 下载调优补丁（install-runtime.sh 的 apply_pm_patch 调用它）
+# 补丁与 helper 放同一目录，helper 会先找同级 pm-download-timeout.patch
+cp "${HERE}/pm-patch.sh" "${APP_DIR}/scripts/pm-patch.sh"
+chmod 755 "${APP_DIR}/scripts/pm-patch.sh"
+if [ -f "${HERE}/../patches/pm-download-timeout.patch" ]; then
+    cp "${HERE}/../patches/pm-download-timeout.patch" "${APP_DIR}/scripts/pm-download-timeout.patch"
+    chmod 644 "${APP_DIR}/scripts/pm-download-timeout.patch"
+else
+    echo "⚠ 缺 patches/pm-download-timeout.patch（pm 调优将跳过）"
+fi
 # 注：不再提供 bin/hermes-update。源码在数据目录且带 .git，
 # 直接用上游 `hermes update`（CLI 入口在 bin/hermes）。
 
@@ -484,10 +549,10 @@ chmod 755 "${APP_DIR}/scripts/install-runtime.sh"
 # 环境变量与 cmd/main 组装的 dashboard/gateway 启动环境保持一致（同一套 HERMES_*）。
 # ⚠ 路径/解释器/node/工作区 的解析必须逐条对齐 cmd/main（不能硬编码）：
 #   裸 SSH 会话里没有 fnOS 注入的 TRIM_* 变量 —— 尤其工作区，若不单独探
-#   /vol*/@appshare/hermes/workspace，HERMES_WRITE_SAFE_ROOT 会错算成
+#   /vol*/@appshare/hermes-desktop/workspace，HERMES_WRITE_SAFE_ROOT 会错算成
 #   ${DATA}/workspace，让 CLI 的写安全边界指到错误目录（真机实测发现）。
 mkdir -p "${APP_DIR}/bin"
-cat > "${APP_DIR}/bin/hermes" <<'WRAP'
+cat > "${APP_DIR}/bin/hermes-desktop" <<'WRAP'
 #!/bin/bash
 # Hermes CLI —— fnOS 打包版。
 # 目的：让 `hermes <子命令>`（doctor/setup/skills/status/cron/tools/auth/mcp…）可用。
@@ -497,7 +562,7 @@ cat > "${APP_DIR}/bin/hermes" <<'WRAP'
 # 路径/解释器/node/工作区解析逐条对齐 cmd/main → 跨卷、跨 node 版本、
 # 跨「系统 Python ↔ 自带 CPython」模式切换都成立。
 set -u
-APP="hermes"
+APP="hermes-desktop"
 
 # 应用目录：TRIM_APPDEST → /var/apps 统一视图 → 脚本自身位置
 if [ -n "${TRIM_APPDEST:-}" ] && [ -d "${TRIM_APPDEST}" ]; then
@@ -679,7 +744,7 @@ _rc=$?
 grep -v '^⚠ install out of sync' "${_err}" >&2 || true
 exit "${_rc}"
 WRAP
-chmod 755 "${APP_DIR}/bin/hermes"
+chmod 755 "${APP_DIR}/bin/hermes-desktop"
 
 # ripgrep：Hermes 的 search_files 工具靠 PATH 上的 `rg`（shutil.which("rg")），
 # 缺它退化成 grep、大仓库搜索变慢。上游 install.sh 默认会装；本包打进 bin/，
@@ -753,9 +818,9 @@ chmod 755 "${STAGE}/cmd/"*
 find "${STAGE}" -type d -exec chmod 755 {} \; 2>/dev/null || true
 
 
-# config/resource 里 usr-local-linker 列了 bin/hermes 与 bin/rg。
+# config/resource 里 usr-local-linker 列了 bin/hermes-desktop 与 bin/rg。
 # rg 是可选下载（见步骤 5），失败时它不在 app 里 —— 此时把 "bin/rg" 从 resource
-# 摘掉，避免 linker 指向不存在的文件。bin/hermes 恒存在，不动。
+# 摘掉，避免 linker 指向不存在的文件。bin/hermes-desktop 恒存在，不动。
 # python3 在构建机必然可用（build.sh 前置就用它抽 deps.txt/写 stamp）。
 if [ ! -f "${APP_DIR}/bin/rg" ] && grep -q '"bin/rg"' "${STAGE}/config/resource"; then
     "${STAMP_PY}" - "${STAGE}/config/resource" <<'PY'
@@ -771,15 +836,85 @@ PY
     echo "[build] ⚠ 未打包 ripgrep → 已从 config/resource 移除 bin/rg"
 fi
 
+# ── 7.4 档位预置（B2 源码 / F ffmpeg）──────────────────────────
+# HERMES_PRESET_SRC=1    包内带源码预置 src.tgz（sparse 子集，实测 34 MB）
+# HERMES_PRESET_FFMPEG=1 包内带 ffmpeg 工具包（lock 里 linux 的 tar.xz，120.7 MB）
+# 两者都只是「把联网环节搬到构建期」，安装期由 install-runtime 直接用它，
+# 从而国内无代理也能装成；不影响 hermes update（预置源码同样会 git init + tag）。
+if [ "${HERMES_PRESET_SRC:-0}" = "1" ]; then
+    _S="${SRC:-${PKG_DIR}/.src/hermes-agent}"
+    [ -d "${_S}" ] || { echo "[build] ✗ HERMES_PRESET_SRC=1 但找不到源码树 ${_S}"; exit 1; }
+    echo "[build] 预置源码 → runtime/src.tgz（排除 tests/website/apps/contributors/.git/node_modules）"
+    tar -czf "${RT}/src.tgz" -C "${_S}" \
+        --exclude=./.git --exclude=./node_modules \
+        --exclude=./tests --exclude=./tests-js --exclude=./evals \
+        --exclude=./website --exclude=./apps --exclude=./contributors \
+        --exclude=./.build --exclude=./.dist-webapp-build-* --exclude=./.hermes-web-build.mjs \
+        . || { echo "[build] ✗ 源码预置打包失败"; exit 1; }
+    echo "[build] ✓ src.tgz $(du -h "${RT}/src.tgz" | cut -f1)"
+fi
+
+if [ "${HERMES_PRESET_FFMPEG:-0}" = "1" ]; then
+    _L="${SRC:-${PKG_DIR}/.src/hermes-agent}/pm/lock.json"
+    [ -f "${_L}" ] || { echo "[build] ✗ 找不到 ${_L}"; exit 1; }
+    _url="$(python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print(d['packages']['ffmpeg']['artifacts']['linux-x64']['url'])" "${_L}")"
+    _sha="$(python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print(d['packages']['ffmpeg']['artifacts']['linux-x64']['sha256'])" "${_L}")"
+    [ -n "${_url}" ] && [ -n "${_sha}" ] || { echo "[build] ✗ lock 里没有 ffmpeg linux-x64"; exit 1; }
+    mkdir -p "${RT}/tools"
+    _out="${RT}/tools/ffmpeg.tar.xz"
+    if [ ! -f "${_out}" ] || [ "$(sha256sum "${_out}" | cut -d' ' -f1)" != "${_sha}" ]; then
+        echo "[build] 预置 ffmpeg：下载 ${_url##*/}"
+        rm -f "${_out}"
+        for _u in "${_url}" "https://gh-proxy.com/${_url}" "https://ghproxy.net/${_url}"; do
+            echo "[build]   尝试 ${_u%%/https*}"
+            curl -fL --connect-timeout 20 --retry 2 -o "${_out}.part" "${_u}" && mv "${_out}.part" "${_out}" && break
+            rm -f "${_out}.part"
+        done
+    fi
+    [ -f "${_out}" ] || { echo "[build] ✗ ffmpeg 下载失败"; exit 1; }
+    _got="$(sha256sum "${_out}" | cut -d' ' -f1)"
+    [ "${_got}" = "${_sha}" ] || { echo "[build] ✗ ffmpeg sha256 不符"; echo "  期望 ${_sha}"; echo "  实际 ${_got}"; exit 1; }
+    echo "[build] ✓ ffmpeg 预置 $(du -h "${_out}" | cut -f1)，sha256 ${_got:0:16}…"
+fi
+
+# ── 7.5 脚本静态检查（2026-12-09 事故回归）────────────────────────
+# cmd/main 里拼 \-续行的命令串，**内部不能出现注释行**：行尾 \ 后跟 `###`，
+# bash 会在注释处截断命令 → `exec env` 没有命令参数 → 只打印 env 并 exit 0。
+# 实机表现：supervisor 每 30s 打一次 env dump、「gateway 退出 (code=0)」、网关 502。
+for f in "${STAGE}/cmd/main" "${STAGE}"/cmd/*_callback; do
+    [ -f "$f" ] || continue
+    bash -n "$f" || { echo "[build] ✗ 语法错误：$f"; exit 1; }
+    bad="$(awk 'prev ~ /\\$/ && /^[[:space:]]*#/ {printf "%d: %s\n", NR, $0; n++} {prev=$0} END{exit n>0?1:0}' "$f")" || {
+        echo "[build] ✗ ${f##*/} 的续行命令链中间夹了注释行（会截断命令）："
+        echo "$bad"
+        exit 1
+    }
+done
+echo "[build] ✓ 生命周期脚本语法与续行注释检查通过"
+
 # ── 8. 打包 ──────────────────────────────────────────────────
-FINAL="${DIST}/hermes-${VERSION}.fpk"
+FINAL="${DIST}/hermes-desktop-${VERSION}.fpk"
 rm -f "${FINAL}"
 
 if [ -n "${FNPACK}" ]; then
+    # ── 签名参数 ──────────────────────────────────────────────
+    # 优先级：显式 FNPACK_KEY/FNPACK_CRT → fnpack 已导入的证书 → --nosign
+    # 应用商店只接受签名包；--nosign 仅供本地调试。
+    SIGN_ARGS=()
+    if [ -n "${FNPACK_KEY:-}" ] && [ -n "${FNPACK_CRT:-}" ]; then
+        SIGN_ARGS=(--key "$(winpath "${FNPACK_KEY}")" --cert "$(winpath "${FNPACK_CRT}")")
+        echo "[build] 签名：使用 FNPACK_KEY / FNPACK_CRT"
+    elif "${FNPACK}" cert status > /dev/null 2>&1; then
+        echo "[build] 签名：使用 fnpack 本地已导入的证书"
+    else
+        SIGN_ARGS=(--nosign)
+        echo "[build] ⚠ 未配置开发者证书 → --nosign（此包不能提交应用商店）"
+    fi
     echo "[build] fnpack build → ${FINAL}"
-    ( cd "${DIST}" && "${FNPACK}" build -d "$(winpath "${STAGE}")" )
-    if [ ! -f "${FINAL}" ] && [ -f "${DIST}/hermes.fpk" ]; then
-        mv "${DIST}/hermes.fpk" "${FINAL}"
+    ( cd "${DIST}" && "${FNPACK}" build -d "$(winpath "${STAGE}")" "${SIGN_ARGS[@]}" )
+    # fnpack 以 manifest.appname 命名产物（hermes-desktop.fpk），改为带版本号的名字
+    if [ ! -f "${FINAL}" ] && [ -f "${DIST}/${APP}.fpk" ]; then
+        mv "${DIST}/${APP}.fpk" "${FINAL}"
     fi
 else
     # CI 等价打包：fpk = tar.gz，内部 app.tgz（app/ 目录）+ 包根其余文件。

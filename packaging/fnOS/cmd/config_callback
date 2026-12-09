@@ -9,7 +9,7 @@
 # 修改后需重启应用生效。
 set -e
 
-APP="hermes"
+APP="hermes-desktop"
 if [ -z "${TRIM_PKGVAR}" ] && [ -d "/var/apps/${APP}/var" ]; then
     TRIM_PKGVAR="$(readlink -f "/var/apps/${APP}/var")"
 fi
@@ -38,14 +38,68 @@ fi
 mkdir -p "${TRIM_PKGVAR}/log" "${TRIM_PKGVAR}/workspace" "${TRIM_PKGVAR}/state" 2>/dev/null || true
 
 ENV_FILE="${TRIM_PKGVAR}/.env"
-PROXY="${wizard_proxy:-}"
+
+### ── 代理 URL 组装（安装向导与设置页共用；两处实现必须保持一致）──
+### 支持的协议：http / https / socks5 / socks5h。
+### socks5 可用性有实测依据：uv 0.13.5 在 HTTP_PROXY=socks5://… 下会真的去连 socks
+### （错误为 "SOCKS error: failed to create underlying connection"，而不是「不支持的协议」）；
+### git/curl 走 libcurl，socks5h 还能让代理解析域名。
+### 用户名/密码必须 URL 编码（含 @ : / 时不编码会把 URL 拆坏）。
+proxy_url_encode() {
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$1" 2>/dev/null \
+            || printf '%s' "$1"
+    else
+        printf '%s' "$1" | sed 's/%/%25/g; s/@/%40/g; s/:/%3A/g; s|/|%2F|g; s/#/%23/g'
+    fi
+}
+
+resolve_proxy_url() {
+    local scheme host user pass raw
+    scheme="$(printf '%s' "${wizard_proxy_scheme:-http}" | tr 'A-Z' 'a-z')"
+    host="$(printf '%s' "${wizard_proxy_host:-}" | tr -d '[:space:]')"
+    user="${wizard_proxy_user:-}"
+    pass="${wizard_proxy_pass:-}"
+    raw="${wizard_proxy:-}"
+    if [ -z "${host}" ]; then
+        printf '%s' "${raw}"          # 旧字段兜底（老向导只填了整条 URL）
+        return 0
+    fi
+    case "${host}" in
+        *://*) printf '%s' "${host}"; return 0 ;;   # 用户直接粘了整条 URL
+    esac
+    case "${scheme}" in
+        http|https|socks5|socks5h) : ;;
+        *) scheme="http" ;;
+    esac
+    if [ -n "${user}" ]; then
+        printf '%s://%s:%s@%s' "${scheme}" "$(proxy_url_encode "${user}")" "$(proxy_url_encode "${pass}")" "${host}"
+    else
+        printf '%s://%s' "${scheme}" "${host}"
+    fi
+}
+
+# 设置页语义（三种状态，必须区分，否则「保存设置」会误删已有代理）：
+#   off            → 清除 .env 里的代理
+#   on + 填了地址  → 覆盖为新代理
+#   on + 没填地址  → 保持现状（不写，避免把已有配置清空）
+PROXY=""
+PROXY_TOUCH=0
+if [ "${wizard_proxy_on:-on}" = "off" ]; then
+    PROXY=""; PROXY_TOUCH=1
+else
+    _resolved="$(resolve_proxy_url)"
+    if [ -n "${_resolved}" ]; then
+        PROXY="${_resolved}"; PROXY_TOUCH=1
+    fi
+fi
 
 # 纵深防御：只接受 http(s):// 开头或空值；拒绝含换行的注入
 case "${PROXY}" in
     *$'\n'*) PROXY="" ;;
 esac
 if [ -n "${PROXY}" ]; then
-    if ! printf '%s' "${PROXY}" | grep -Eq '^https?://[A-Za-z0-9._~:/?#@!$&'"'"'()*+,;=%-]+$'; then
+    if ! printf '%s' "${PROXY}" | grep -Eq '^(https?|socks5h?)://[A-Za-z0-9._~:/?#@!$&'"'"'()*+,;=%-]+$'; then
         echo "代理地址格式非法（需 http://主机:端口），已忽略" >> "${TRIM_PKGVAR}/info.log"
         PROXY=""
     fi
@@ -55,20 +109,26 @@ fi
 NO_PROXY_VAL="localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,.local"
 
 ### 就地更新 .env：删掉旧的四个代理键，再按需追加。其余行原样保留。
+### ⚠ PROXY_TOUCH=0（设置页选了「使用代理」但没填地址）时整段跳过。
 touch "${ENV_FILE}"
 TMP="${ENV_FILE}.tmp.$$"
-# 连同上一轮的分节标题一起剔除，否则每次保存都会多一行重复注释。
-grep -vE '^[[:space:]]*(export[[:space:]]+)?(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY)=|^#[[:space:]]*──[[:space:]]*HTTP 代理' \
-    "${ENV_FILE}" > "${TMP}" 2>/dev/null || true
+if [ "${PROXY_TOUCH:-1}" = "1" ]; then
+    # 连同上一轮的分节标题一起剔除，否则每次保存都会多一行重复注释。
+    grep -vE '^[[:space:]]*(export[[:space:]]+)?(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY)=|^#[[:space:]]*──[[:space:]]*HTTP 代理' \
+        "${ENV_FILE}" > "${TMP}" 2>/dev/null || true
 
-if [ -n "${PROXY}" ]; then
-    {
-        echo "# ── HTTP 代理（由应用设置页写入，改动后需重启）──"
-        echo "HTTP_PROXY=${PROXY}"
-        echo "HTTPS_PROXY=${PROXY}"
-        echo "ALL_PROXY=${PROXY}"
-        echo "NO_PROXY=${NO_PROXY_VAL}"
-    } >> "${TMP}"
+    if [ -n "${PROXY}" ]; then
+        {
+            echo "# ── HTTP 代理（由应用设置页写入，改动后需重启）──"
+            echo "HTTP_PROXY=${PROXY}"
+            echo "HTTPS_PROXY=${PROXY}"
+            echo "ALL_PROXY=${PROXY}"
+            echo "NO_PROXY=${NO_PROXY_VAL}"
+        } >> "${TMP}"
+    fi
+else
+    # 不动代理键：原样带过去，后续步骤照旧处理
+    cp -p "${ENV_FILE}" "${TMP}" 2>/dev/null || : > "${TMP}"
 fi
 
 ### 面板登录凭据（设置页 wizard_auth_user / wizard_auth_password）。

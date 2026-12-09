@@ -2,16 +2,16 @@
   "data-share": {
     "shares": [
       {
-        "name": "hermes"
+        "name": "hermes-desktop"
       },
       {
-        "name": "hermes/workspace"
+        "name": "hermes-desktop/workspace"
       }
     ]
   },
   "usr-local-linker": {
     "bin": [
-      "bin/hermes",
+      "bin/hermes-desktop",
       "bin/rg"
     ]
   }

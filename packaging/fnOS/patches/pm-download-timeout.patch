@@ -1,0 +1,40 @@
+--- a/pm/network.py
++++ b/pm/network.py
+@@ -15,7 +15,7 @@
+ from typing import Callable, TypeVar
+ 
+ _T = TypeVar("_T")
+-_ATTEMPTS = 4
++_ATTEMPTS = 2
+ _MAX_DELAY = 30.0
+ _MAX_RECOVERY_DELAY = 300.0
+ _HTTP_RETRY = frozenset({408, 429, 500, 502, 503, 504})
+--- a/pm/downloader.py
++++ b/pm/downloader.py
+@@ -477,7 +477,7 @@
+         def request():
+             self._check_pause()
+             req = urllib.request.Request(url, headers={**_UA, "Range": "bytes=0-0"})
+-            with _OPENER.open(req, timeout=60) as response:
++            with _OPENER.open(req, timeout=20) as response:
+                 etag = _strong_etag(response)
+                 if response.status == 206:
+                     total = _validate_range(response, 0, 1)
+@@ -585,7 +585,7 @@
+         if remote.etag:
+             headers["If-Range"] = remote.etag
+         request = urllib.request.Request(source.url, headers=headers)
+-        with _OPENER.open(request, timeout=120) as response, part.open("r+b") as stream:
++        with _OPENER.open(request, timeout=30) as response, part.open("r+b") as stream:
+             _validate_range(response, start, end, remote.total)
+             if remote.etag and _strong_etag(response) != remote.etag:
+                 raise _RangeError("remote representation changed during download")
+@@ -698,7 +698,7 @@
+         covered: _Ranges = []
+         request = urllib.request.Request(source.url, headers=_UA)
+         try:
+-            with _OPENER.open(request, timeout=120) as response, part.open("wb") as stream:
++            with _OPENER.open(request, timeout=30) as response, part.open("wb") as stream:
+                 if response.status != 200:
+                     raise DownloadError(f"unexpected download status: {response.status}")
+                 if remote.etag and _strong_etag(response) != remote.etag:

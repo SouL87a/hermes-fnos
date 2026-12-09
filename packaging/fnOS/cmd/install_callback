@@ -19,7 +19,7 @@ trap '_hermes_err_trap ${LINENO} "${BASH_COMMAND}"' ERR
 # 让 trap 的日志目录尽早存在（下面正式创建数据目录时会再次 mkdir，幂等）。
 [ -n "${TRIM_PKGVAR}" ] && mkdir -p "${TRIM_PKGVAR}/log" 2>/dev/null || true
 
-APP="hermes"
+APP="hermes-desktop"
 
 # .env 写入助手（与 cmd/main 共用同一套编解码，须与 python-dotenv 一致）
 for _lib in "${TRIM_APPDEST:+${TRIM_APPDEST}/envfile.sh}" "/var/apps/${APP}/target/envfile.sh"             "$(dirname "$(readlink -f "$0")")/../scripts/envfile.sh"; do
@@ -122,6 +122,11 @@ chown "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "${FEATURES_FILE}" 2>/dev/null || tru
 ### 运行期安装：uv → 源码 → PM 建 venv 装依赖。
 ### 与官方 scripts/install.sh 一致：本包不再预置 Python/依赖/源码。
 ### 脚本封装在 ${TRIM_APPDEST}/scripts/install-runtime.sh（随包分发）。
+### 浏览器自动化：向导里勾选才装（默认跳过 chromium + cua-driver，约 400MB）。
+case "${wizard_install_browser:-false}" in
+    true|True|TRUE|1|on|yes) export HERMES_INSTALL_BROWSER=1 ;;
+    *)                       export HERMES_INSTALL_BROWSER=0 ;;
+esac
 RUNTIME_SH="${TRIM_APPDEST}/scripts/install-runtime.sh"
 if [ ! -f "${RUNTIME_SH}" ]; then
     # fnOS 把 cmd/ 放在 /var/apps/<app>/cmd，scripts/ 在 app 内容树里
@@ -136,10 +141,51 @@ chmod +x "${RUNTIME_SH}" 2>/dev/null || true
 ### 代理：向导里填了就一直生效（uv/git/curl 都认）。
 ### ⚠ 有代理时【不】用国内 PyPI 镜像：实测「清华镜像 + HTTP 代理」会
 ###   SSL_ERROR_SYSCALL，而 pypi.org 走代理很快。
-PROXY_RAW="${wizard_proxy:-}"
+
+### ── 代理 URL 组装（安装向导与设置页共用；两处实现必须保持一致）──
+### 支持的协议：http / https / socks5 / socks5h。
+### socks5 可用性有实测依据：uv 0.13.5 在 HTTP_PROXY=socks5://… 下会真的去连 socks
+### （错误为 "SOCKS error: failed to create underlying connection"，而不是「不支持的协议」）；
+### git/curl 走 libcurl，socks5h 还能让代理解析域名。
+### 用户名/密码必须 URL 编码（含 @ : / 时不编码会把 URL 拆坏）。
+proxy_url_encode() {
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$1" 2>/dev/null \
+            || printf '%s' "$1"
+    else
+        printf '%s' "$1" | sed 's/%/%25/g; s/@/%40/g; s/:/%3A/g; s|/|%2F|g; s/#/%23/g'
+    fi
+}
+
+resolve_proxy_url() {
+    local scheme host user pass raw
+    scheme="$(printf '%s' "${wizard_proxy_scheme:-http}" | tr 'A-Z' 'a-z')"
+    host="$(printf '%s' "${wizard_proxy_host:-}" | tr -d '[:space:]')"
+    user="${wizard_proxy_user:-}"
+    pass="${wizard_proxy_pass:-}"
+    raw="${wizard_proxy:-}"
+    if [ -z "${host}" ]; then
+        printf '%s' "${raw}"          # 旧字段兜底（老向导只填了整条 URL）
+        return 0
+    fi
+    case "${host}" in
+        *://*) printf '%s' "${host}"; return 0 ;;   # 用户直接粘了整条 URL
+    esac
+    case "${scheme}" in
+        http|https|socks5|socks5h) : ;;
+        *) scheme="http" ;;
+    esac
+    if [ -n "${user}" ]; then
+        printf '%s://%s:%s@%s' "${scheme}" "$(proxy_url_encode "${user}")" "$(proxy_url_encode "${pass}")" "${host}"
+    else
+        printf '%s://%s' "${scheme}" "${host}"
+    fi
+}
+
+PROXY_RAW="$(resolve_proxy_url)"
 case "${PROXY_RAW}" in *$'\n'*) PROXY_RAW="" ;; esac
 if [ -n "${PROXY_RAW}" ] && printf '%s' "${PROXY_RAW}" \
-        | grep -Eq '^https?://[A-Za-z0-9._~:/?#@!$&'"'"'()*+,;=%-]+$'; then
+        | grep -Eq '^(https?|socks5h?)://[A-Za-z0-9._~:/?#@!$&'"'"'()*+,;=%-]+$'; then
     export HTTP_PROXY="${PROXY_RAW}" HTTPS_PROXY="${PROXY_RAW}" ALL_PROXY="${PROXY_RAW}"
     export http_proxy="${PROXY_RAW}" https_proxy="${PROXY_RAW}" all_proxy="${PROXY_RAW}"
     export NO_PROXY="localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,.local"
@@ -220,11 +266,12 @@ fi
 # 安装向导里填的 HTTP 代理（wizard_proxy）落盘到 $HERMES_HOME/.env。
 # 逻辑与 config_callback 相同；这里只处理「安装时填了值」的情况，
 # 未填则不动（避免覆盖用户已有的 .env 代理配置）。
-if [ -n "${wizard_proxy:-}" ]; then
+_ENV_PROXY="$(resolve_proxy_url)"
+if [ -n "${_ENV_PROXY}" ]; then
     ENV_FILE="${TRIM_PKGVAR}/.env"
-    PROXY="${wizard_proxy}"
+    PROXY="${_ENV_PROXY}"
     case "${PROXY}" in *$'\n'*) PROXY="" ;; esac
-    if [ -n "${PROXY}" ] && printf '%s' "${PROXY}" | grep -Eq '^https?://[A-Za-z0-9._~:/?#@!$&'"'"'()*+,;=%-]+$'; then
+    if [ -n "${PROXY}" ] && printf '%s' "${PROXY}" | grep -Eq '^(https?|socks5h?)://[A-Za-z0-9._~:/?#@!$&'"'"'()*+,;=%-]+$'; then
         touch "${ENV_FILE}"
         TMP="${ENV_FILE}.tmp.$$"
         # 连同上一轮的分节标题一起剔除（升级会重跑本脚本，否则注释越积越多）

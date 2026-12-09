@@ -16,7 +16,7 @@ import { createRequire } from "node:module"
 const source = process.cwd()
 const root = path.join(source, "web")
 const out = path.join(source, "hermes_cli", "web_dist")
-const BASE = process.env.HERMES_WEB_BASE || "/app/hermes/"
+const BASE = process.env.HERMES_WEB_BASE || "/app/hermes-desktop/"
 
 if (!existsSync(path.join(root, "package.json"))) {
   throw new Error(`不是 web 工作区：${root}`)

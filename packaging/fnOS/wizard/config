@@ -1,81 +1,10 @@
 [
   {
-    "stepTitle": "网络代理",
-    "items": [
-      {
-        "type": "tips",
-        "helpText": "修改运行期的 HTTP 代理。Hermes 的「检查更新 / 在线更新」要访问 github.com，装插件依赖要访问 PyPI —— 国内经常连不上，配了代理能显著改善。\n\n留空并保存 = 清除代理（直连）。\n格式：http://192.168.1.10:7890（仅支持 http）。\n\n注意：安装阶段用的是「安装向导」里填的代理，与本页互不影响；本页只影响安装完成后的运行期。\n\n改动后需重启本应用生效。"
-      },
-      {
-        "type": "text",
-        "field": "wizard_proxy",
-        "label": "HTTP 代理地址（留空=直连）",
-        "rules": [
-          {
-            "pattern": "^$|^https?://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%\\-]+$",
-            "message": "请填 http://主机:端口 形式，或留空"
-          }
-        ]
-      },
-      {
-        "type": "text",
-        "field": "wizard_github_mirror",
-        "label": "GitHub 加速前缀（留空=自动）",
-        "initValue": "",
-        "rules": [
-          {
-            "pattern": "^$|^https?://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%\\-]+/?$",
-            "message": "请填前缀 URL 或留空"
-          }
-        ]
-      },
-      {
-        "type": "text",
-        "field": "wizard_pypi_index_url",
-        "label": "PyPI 源（留空=默认清华镜像）",
-        "initValue": "",
-        "rules": [
-          {
-            "pattern": "^$|^https?://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%\\-]+/?$",
-            "message": "请填索引 URL 或留空"
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "stepTitle": "访问方式",
-    "items": [
-      {
-        "type": "tips",
-        "helpText": "飞牛桌面图标【始终】打开 desktop（完整工作区），不受下面选项影响。\n下面只决定「能不能从局域网直接连端口」：\n  开 = 可用 http://<NAS地址>:9120（desktop）、:9119（dashboard）直连\n  关 = 只能通过飞牛桌面图标访问，不额外暴露端口\n\n改动后需重启本应用生效。若 desktop 端口 9120 被其它应用占用，desktop 会自动关闭、桌面图标退回 dashboard。"
-      },
-      {
-        "type": "radio",
-        "field": "wizard_webapp_port_access",
-        "label": "desktop 端口访问（http://NAS:9120）",
-        "options": [
-          { "label": "允许", "value": "on" },
-          { "label": "禁止（只走飞牛桌面图标）", "value": "off" }
-        ]
-      },
-      {
-        "type": "radio",
-        "field": "wizard_dash_port_access",
-        "label": "dashboard 端口访问（http://NAS:9119）",
-        "options": [
-          { "label": "允许", "value": "on" },
-          { "label": "禁止（只走飞牛网关）", "value": "off" }
-        ]
-      }
-    ]
-  },
-  {
     "stepTitle": "面板登录",
     "items": [
       {
         "type": "tips",
-        "helpText": "修改访问 Hermes 控制台的用户名与密码（飞牛桌面图标与 http://<NAS地址>:9119 共用同一套凭据）。\n\n两项都填写才会更新；密码至少 8 位。改动后需重启应用生效。"
+        "helpText": "修改 Hermes 的登录密码，与飞牛账号无关。"
       },
       {
         "type": "text",
@@ -89,15 +18,188 @@
         ]
       },
       {
-        "type": "text",
+        "type": "tips",
+        "helpText": "密码至少 8 位；用户名与密码都填才会更新。"
+      },
+      {
+        "type": "password",
         "field": "wizard_auth_password",
-        "label": "登录密码（留空=不修改）",
+        "label": "新密码（留空=不修改）",
         "rules": [
           {
             "pattern": "^$|^.{8,128}$",
             "message": "密码至少 8 位，或留空不修改"
           }
         ]
+      },
+      {
+        "type": "tips",
+        "helpText": "改动后需重启本应用生效。"
+      }
+    ]
+  },
+  {
+    "stepTitle": "访问方式",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "这里只决定能不能从局域网直连端口，桌面图标（飞牛网关）始终可用。"
+      },
+      {
+        "type": "tips",
+        "helpText": "desktop 端口：http://<NAS地址>:9221；dashboard 端口：http://<NAS地址>:9220。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_webapp_port_access",
+        "label": "desktop 端口直连（9221）",
+        "options": [
+          {
+            "label": "允许",
+            "value": "on"
+          },
+          {
+            "label": "禁止（只走桌面图标）",
+            "value": "off"
+          }
+        ]
+      },
+      {
+        "type": "radio",
+        "field": "wizard_dash_port_access",
+        "label": "dashboard 端口直连（9220）",
+        "options": [
+          {
+            "label": "允许（排障用）",
+            "value": "on"
+          },
+          {
+            "label": "禁止（默认）",
+            "value": "off"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "关闭端口后，网关 /app/hermes-desktop 进入的仍是 desktop；dashboard 只有本机可访问。改动后需重启应用生效。"
+      }
+    ]
+  },
+  {
+    "stepTitle": "网络",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "运行期代理：装插件依赖、「检查更新」时用。安装阶段的代理以安装向导填的为准。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_proxy_on",
+        "label": "是否使用代理",
+        "initValue": "on",
+        "options": [
+          {
+            "label": "不使用（直连）",
+            "value": "off"
+          },
+          {
+            "label": "使用代理",
+            "value": "on"
+          }
+        ]
+      },
+      {
+        "type": "radio",
+        "field": "wizard_proxy_scheme",
+        "label": "代理协议",
+        "initValue": "http",
+        "options": [
+          {
+            "label": "HTTP / HTTPS",
+            "value": "http"
+          },
+          {
+            "label": "SOCKS5",
+            "value": "socks5"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_proxy_host",
+        "label": "代理地址（主机:端口）",
+        "initValue": "",
+        "rules": [
+          {
+            "pattern": "^$|^[A-Za-z0-9._-]+:[0-9]{1,5}$|^[a-z]+://[^[:space:]]+$",
+            "message": "格式：主机:端口，或留空"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_proxy_user",
+        "label": "代理用户名（可选）",
+        "initValue": "",
+        "rules": [
+          {
+            "pattern": "^[^[:space:]]{0,64}$",
+            "message": "不能含空格"
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "field": "wizard_proxy_pass",
+        "label": "代理密码（可选）",
+        "initValue": "",
+        "rules": [
+          {
+            "pattern": "^[^[:space:]]{0,128}$",
+            "message": "不能含空格"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_github_mirror",
+        "label": "GitHub 加速前缀（留空=自动）",
+        "initValue": "",
+        "rules": [
+          {
+            "pattern": "^$|^https?://[A-Za-z0-9._~:/?#@!$&'\"()*+,;=%-]+/?$",
+            "message": "请填前缀 URL，或留空"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_pypi_index_url",
+        "label": "PyPI 源（留空=清华镜像）",
+        "initValue": "",
+        "rules": [
+          {
+            "pattern": "^$|^https?://[A-Za-z0-9._~:/?#@!$&'\"()*+,;=%-]+/?$",
+            "message": "请填索引地址，或留空"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "改动后需重启应用生效。"
+      }
+    ]
+  },
+  {
+    "stepTitle": "浏览器自动化",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "本包默认不装 Chromium / cua-driver（约 400 MB）。"
+      },
+      {
+        "type": "tips",
+        "helpText": "需要时在终端执行：hermes-desktop tools post-setup agent_browser（首次约下载 200 MB）。"
       }
     ]
   },
@@ -106,7 +208,7 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "模型、API Key、工具与会话等配置都在控制台（桌面图标）里完成。"
+        "helpText": "模型、API Key、工具与会话都在控制台（桌面图标）里配置。"
       }
     ]
   }

@@ -192,6 +192,111 @@ ensure_uv() {
 
 # ── 2. 源码 ──────────────────────────────────────────────────
 # 优先 git clone（保留 .git → sealed_steward() 返回 None → 允许 hermes update）
+### 把「无 .git 的源码树」变成合法 git checkout（本地 init + commit + tag）。
+### 为什么必须做：上游 sealed_steward() 只认 `.git` 是否存在 ——
+###   没有它 → sealed → `hermes update` 永久禁用 + 面板版本显示 unknown。
+### 包内预置源码（B2）与在线 tarball 兜底都走这条路。
+### 给「包内预置源码」补一个**与上游共享祖先**的 git 仓库。
+###
+### ⚠ 绝不能用 git init + add -A + commit 伪造提交：
+###   那样得到的 commit 与上游没有任何共同祖先，`hermes update` 的
+###   `git merge-base --is-ancestor HEAD <target>` 返回 1 → 走 divergence 路径；
+###   而伪造仓库的分支名是 master（update 期望 main）→ 走 merge 分支 →
+###   `fatal: refusing to merge unrelated histories` → 升级永久失败。
+###   （2026-12-09 实测：-2/-3 两档的 src 都是这种仓库。）
+###
+### 正确做法：在空仓库里 fetch 上游真 tag，checkout 到那个 commit。
+###   代价：一次 ~40 MB 的 shallow fetch（depth 1 只取一个 commit 的树）。
+###   好处：commit 与上游一致、describe 正确、update 能 fast-forward。
+###   网络不可用时退化为伪造提交（保留「能启动」这一最低目标），并明确告警。
+gitify_src() {
+    have git || { log "⚠ 系统没有 git：源码无 .git，hermes update 不可用"; return 0; }
+
+    ### 判定「仓库是否已与上游同源」只能靠我们自己写的标记 —— 不能靠 tag 是否存在：
+    ###   伪造提交也会建同名 tag，光看 refs/tags/X 会把伪造仓库误判成好的。
+    local mark="${SRC}/.git/.hermes-upstream-sync"
+    if [ -f "${mark}" ]; then
+        local mref msha
+        mref="$(sed -n 1p "${mark}" 2>/dev/null)"
+        msha="$(sed -n 2p "${mark}" 2>/dev/null)"
+        if [ "${mref}" = "${HERMES_REF}" ] && [ -n "${msha}" ] \
+           && [ "$(git -C "${SRC}" rev-parse HEAD 2>/dev/null)" = "${msha}" ]; then
+            log "✓ 源码已与上游同源（tag ${HERMES_REF}，${msha:0:7}），复用现有 .git"
+            return 0
+        fi
+    fi
+
+    local fetched=0 u
+    for u in "https://github.com/${REPO}.git" \
+             "${HERMES_GH_MIRROR:+${HERMES_GH_MIRROR%/}/https://github.com/${REPO}.git}" \
+             "https://gh-proxy.com/https://github.com/${REPO}.git" \
+             "https://ghproxy.net/https://github.com/${REPO}.git"; do
+        [ -n "${u}" ] || continue
+        # 旧 .git 先挪开（伪造仓库会污染 update，但保留留证）
+        if [ -d "${SRC}/.git" ]; then
+            mv "${SRC}/.git" "${SRC}/.git.replaced-$(date -u +%Y%m%d-%H%M%S)" 2>/dev/null || rm -rf "${SRC}/.git"
+        fi
+        # ⚠ checkout 必须带 -f：预置源码是「解包出来的普通文件」，在新建的空仓库
+        #   看来全是 untracked；不加 -f 会报 "untracked working tree files would be
+        #   overwritten by checkout" 直接中止（2026-12-09 实测踩到）。
+        if ( cd "${SRC}" \
+             && git init -q \
+             && git config gc.auto 0 \
+             && git remote add origin "${u}" \
+             && git fetch --depth 1 origin "refs/tags/${HERMES_REF}:refs/tags/${HERMES_REF}" >> "${LOG}" 2>&1 \
+             && git checkout -f -q --detach "refs/tags/${HERMES_REF}" >> "${LOG}" 2>&1 ); then
+            fetched=1
+            break
+        fi
+        log "  （${u} 取 tag ${HERMES_REF} 失败，换下一个源）"
+    done
+
+    if [ "${fetched}" = "1" ]; then
+        # origin 固定回上游：镜像只是下载通道，update 必须打官方地址
+        git -C "${SRC}" remote set-url origin "https://github.com/${REPO}.git" 2>/dev/null || true
+        local sha; sha="$(git -C "${SRC}" rev-parse HEAD 2>/dev/null)"
+        printf '%s\n%s\n' "${HERMES_REF}" "${sha}" > "${SRC}/.git/.hermes-upstream-sync" 2>/dev/null || true
+        local _d; _d="$(git -C "${SRC}" describe --tags 2>/dev/null)"
+        if [ "${_d}" = "${HERMES_REF}" ]; then
+            log "✓ 源码已建 git 仓库（与上游同源 ${sha:0:7}，tag ${_d}，hermes update 可用）"
+        else
+            log "⚠ 仓库已建但 describe=${_d:-失败}（期望 ${HERMES_REF}）"
+        fi
+        return 0
+    fi
+
+    log "⚠ 无法从上游取到 tag ${HERMES_REF}（网络不可用），退化为本地提交"
+    log "  后果：hermes update 无法 fast-forward（无共同祖先），需重装 fpk 才能升级"
+    gitify_src_offline
+}
+
+### 兜底：网络不可用时建一个本地提交（能启动、面板版本号正确，但 update 不可用）
+gitify_src_offline() {
+    if ( cd "${SRC}" \
+         && git init -q \
+         && git config user.email "packaging@fnnas.local" \
+         && git config user.name "hermes-fnos" \
+         && git config gc.auto 0 \
+         && { git remote set-url origin "https://github.com/${REPO}.git" 2>/dev/null \
+              || git remote add origin "https://github.com/${REPO}.git"; } \
+         && git add -A >> "${LOG}" 2>&1 \
+         && git commit -qm "hermes ${HERMES_REF} (sealed source)" >> "${LOG}" 2>&1 \
+         && git tag -f "${HERMES_REF}" >> "${LOG}" 2>&1 ); then
+        # gc 只影响仓库体积，失败不影响 hermes update —— 单独一步，不参与上面的 && 链。
+        # （撞车时 git 会写 .git/gc.log 并拒绝，但 commit/tag 已经成功，仓库可用。）
+        if ! git -C "${SRC}" gc -q --prune=now >> "${LOG}" 2>&1; then
+            log "  （gc 未完成，仅影响体积；仓库可用）"
+        fi
+        if git -C "${SRC}" describe --tags > /dev/null 2>&1; then
+            log "✓ 源码已建本地 git 仓库（tag ${HERMES_REF}，但 update 不可用）"
+        else
+            log "⚠ 仓库已建但 describe 失败：面板版本号可能显示 unknown"
+        fi
+    else
+        log "⚠ 建 git 仓库失败（hermes update 将不可用）"
+    fi
+}
+
 install_source() {
     if [ -d "${SRC}/.git" ] && git -C "${SRC}" rev-parse --verify HEAD > /dev/null 2>&1; then
         # ⚠ 源码已存在还不够：必须确认它的版本与包声明的一致（P4，2026-11-05）。
@@ -267,20 +372,44 @@ install_source() {
     fi
     mkdir -p "$(dirname "${SRC}")"
 
+    ### 档位 B2：包内自带源码 tarball → 完全不联网（实测省 11 分钟）。
+    local preset="${APP_DIR}/runtime/src.tgz"
+    if [ -f "${preset}" ]; then
+        log "使用包内预置源码：${preset} ($(du -h "${preset}" | cut -f1))"
+        [ -e "${SRC}" ] && { mv "${SRC}" "${SRC}.old-$(date -u +%Y%m%d-%H%M%S)" || die "无法移开旧源码 ${SRC}"; }
+        mkdir -p "${SRC}"
+        tar -xzf "${preset}" -C "${SRC}" --strip-components=0 >> "${LOG}" 2>&1 \
+            || die "预置源码解包失败：${preset}"
+        echo "${HERMES_REF}" > "${SRC}/.tarball-ref"
+        log "✓ 源码就绪（包内预置）"
+        gitify_src
+        return 0
+    fi
+
     if have git; then
         log "git clone ${REPO}@${HERMES_REF}…"
         local urls=("https://github.com/${REPO}.git")
         [ -n "${HERMES_GH_MIRROR:-}" ] && urls+=("${HERMES_GH_MIRROR%/}/https://github.com/${REPO}.git")
         urls+=("https://gh-proxy.com/https://github.com/${REPO}.git")
-        local u
+        urls+=("https://ghproxy.net/https://github.com/${REPO}.git")
+        urls+=("https://kkgithub.com/${REPO}.git")
+        local u attempt
         for u in "${urls[@]}"; do
-            log "  尝试: ${u}"
+          for attempt in 1 2; do
+            log "  尝试(${attempt}/2): ${u}"
             # sparse-checkout：排除 NAS 上用不到的目录（tests/website/桌面端等），
             # 下载量与磁盘同时省 ~178MB（实测 285→107M）。hermes_cli/plugins/
             # skills/apps/shared 等运行期必需的目录全部保留。
             # .git 仍完整记录引用，hermes update 正常工作。
-            if git clone --filter=blob:none --depth 1 --no-checkout --branch "${HERMES_REF}" \
-                   "$u" "${SRC}" >> "${LOG}" 2>&1 \
+            # ⚠ 断点续传：上次失败留下的 ${SRC} 不删，先 fetch 补齐再 checkout。
+            #   2026-12-09 实机：clone 下了 300+MB 后连接中断 → 整目录被 rm -rf →
+            #   换源重下 → 又断 → 最终 tarball 兜底（丢失 .git，update 失效）。
+            if [ -d "${SRC}/.git" ]; then
+                git -C "${SRC}" remote set-url origin "$u" >> "${LOG}" 2>&1 || true
+                git -C "${SRC}" fetch --depth 1 origin "refs/tags/${HERMES_REF}:refs/tags/${HERMES_REF}" >> "${LOG}" 2>&1 || true
+            fi
+            if { [ -d "${SRC}/.git" ] || git clone --filter=blob:none --depth 1 --single-branch \
+                   --no-checkout --branch "${HERMES_REF}" "$u" "${SRC}" >> "${LOG}" 2>&1; } \
                && { git -C "${SRC}" sparse-checkout init --no-cone >> "${LOG}" 2>&1 \
                     && git -C "${SRC}" sparse-checkout set '/*' '!/tests' '!/tests-js' \
                            '!/evals' '!/website' '!/apps/desktop' '!/contributors/emails' >> "${LOG}" 2>&1 \
@@ -288,7 +417,9 @@ install_source() {
                 log "✓ 源码就绪（git sparse，支持在线更新）"
                 return 0
             fi
-            rm -rf "${SRC}"
+            # 只在「连 .git 都没建起来」时清空；有 .git 就留着给下一轮续传
+            [ -d "${SRC}/.git" ] || rm -rf "${SRC}"
+          done
         done
         log "⚠ git clone 全部失败，回退 tarball（将失去 hermes update）"
     else
@@ -308,11 +439,34 @@ install_source() {
             rm -rf "${tmp}"
             echo "${HERMES_REF}" > "${SRC}/.tarball-ref"
             log "✓ 源码就绪（tarball）"
+            gitify_src
             return 0
         fi
     done
     rm -rf "${tmp}"
     die "源码获取失败（git 与 tarball 都不可用）"
+}
+
+# ── 2.5 给上游 pm 打补丁（缩短下载超时 / 减少重试）────────────
+# 为什么：pm 的传输 timeout=120s、_ATTEMPTS=4，弱网下「连得上但收不到字节」
+#   要空等 4 轮 ≈8 分钟才回退镜像。实测同一文件直连只需 5.8 秒。
+#   补丁把 timeout 收到 30s、尝试次数收到 2 → 最坏等待 ~1 分钟。
+#   只改等待时长，不改「有进展就重置预算」的语义，慢而活的连接不受影响。
+# 幂等：已打过直接跳过；上游改版对不上就整份放弃（绝不半打）。
+apply_pm_patch() {
+    local helper="${APP_DIR}/scripts/pm-patch.sh"
+    if [ ! -f "${helper}" ]; then
+        log "  （包内无 pm-patch.sh，跳过 pm 调优）"
+        return 0
+    fi
+    if bash "${helper}" "${SRC}" >> "${LOG}" 2>&1; then
+        # 把 helper 自己的输出搬进日志（--quiet 时无输出）
+        grep -q '^_ATTEMPTS = 2$' "${SRC}/pm/network.py" 2>/dev/null \
+            && log "✓ pm 下载调优已生效（timeout 30s / 重试 2 次）" \
+            || log "  （pm 调优未生效，使用上游默认值）"
+    else
+        log "⚠ pm 补丁未应用（上游源码已变化）；安装继续，仅下载慢一些"
+    fi
 }
 
 # ── 3. bootstrap Python ──────────────────────────────────────
@@ -330,8 +484,26 @@ bootstrap_python() {
     [ -n "${pyver}" ] || pyver="3.14"
     log "PM 需要 Python ${pyver}（来自 pm/lock.json）"
 
-    local py
-    if py="$(UV_SYSTEM_PYTHON=1 UV_NO_PROJECT=1 "${UV}" python find --managed-python "${pyver}" 2>>"${LOG}")"; then
+    local py=""
+    # ── 优先复用应用中心 Python（manifest 的 install_dep_apps=python314 保证存在）──
+    # 省掉 ~73 MB 下载。只在 major.minor 与 pm/lock.json 完全一致时采用：
+    # Hermes 的 requires-python 是 >=3.11,<3.15，跨 minor 会踩依赖解析不一致。
+    # HERMES_FORCE_DOWNLOAD_PY=1 可强制走自下载（排障用）。
+    if [ "${HERMES_FORCE_DOWNLOAD_PY:-0}" != "1" ]; then
+        local appid cand
+        appid="python${pyver//./}"
+        for cand in "/var/apps/${appid}/target/bin/python3" "/var/apps/${appid}/bin/python3" \
+                    /vol*/@appcenter/"${appid}"/bin/python3 /vol*/@appcenter/"${appid}"/target/bin/python3; do
+            [ -x "${cand}" ] || continue
+            case "$("${cand}" -V 2>&1)" in
+                "Python ${pyver}."*) py="${cand}"; log "✓ 使用应用中心 Python: ${py} ($("${cand}" -V 2>&1))"; break ;;
+            esac
+        done
+        [ -n "${py}" ] || log "应用中心无 ${pyver}.x，改用 uv 托管解释器"
+    fi
+    if [ -n "${py}" ]; then
+        :
+    elif py="$(UV_SYSTEM_PYTHON=1 UV_NO_PROJECT=1 "${UV}" python find --managed-python "${pyver}" 2>>"${LOG}")"; then
         log "✓ 复用已有 Python: ${py}"
     elif py="$("${UV}" python find --system --no-project "${pyver}" 2>>"${LOG}")"; then
         log "✓ 使用系统 Python: ${py}"
@@ -446,6 +618,14 @@ PY
     ###   install_callback 失败 → 平台回滚，且 facts.json 已删 → 应用起不来）。
     ### 先单独跑一次 `--tools-only` 并重试，把网络抖动挡在这里。
     ### ⚠ 该选项【不接受】names（实测报 "it does not take names"），只能无参调用。
+    ### 浏览器 / 计算机使用工具（chromium + cua-driver，合计约 400MB）默认不装：
+    ### 上游把二者标为 default=True 的可选包，`--without` 会写进 declined-packages.json，
+    ### 之后 `hermes-desktop pm install chromium` 可随时补装，且 hermes update 不会再加回来。
+    ### HERMES_INSTALL_BROWSER=1 由安装向导的「浏览器自动化」勾选传入。
+    local -a _without=()
+    if [ "${HERMES_INSTALL_BROWSER:-0}" != "1" ]; then
+        _without=(--without chromium --without cua-driver)
+    fi
     local _try
     # 本次 pm 输出的单独副本：失败时只回显【这一次】的内容，不掺历史
     local _pm_out="${DATA_DIR}/log/pm-install-last.log"
@@ -456,7 +636,7 @@ PY
         #   日志里既没有 ✓ pnpm 也没有 ✗ pnpm，无法定位）。
         if (
             cd "${SRC}" || exit 1
-            env "${envs[@]}" "${BOOT_PY}" -m pm.cli install --tools-only
+            env "${envs[@]}" "${BOOT_PY}" -m pm.cli install --tools-only "${_without[@]}"
         ) 2>&1 | tee -a "${LOG}" "${_pm_out}" > /dev/null; then
             log "✓ 工具闭包已就绪（第 ${_try} 次）"
             break
@@ -652,10 +832,147 @@ archive_stale_envs() {
 }
 archive_stale_envs
 
+### 档位 F：包内自带 ffmpeg 工具包（lock 里 linux 的 tar.xz，120.7 MB）→
+### 直接解到 <data>/tools/ 并按 pm 的 facts 结构登记，pm 就不再下载。
+### ⚠ 必须写全 facts（artifacts/digest/entry/env.PATH/owners/target/version）：
+###   少了 env.PATH，ffmpeg 不会进 PATH，语音链路会静默降级；
+###   少了 digest/artifacts，pm 判定「未安装」→ 仍然重下，白搭。
+seed_preset_tools() {
+    local tarball="${APP_DIR}/runtime/tools/ffmpeg.tar.xz"
+    [ -f "${tarball}" ] || return 0
+    [ -n "${BOOT_PY:-}" ] || { log "⚠ 无 bootstrap python，跳过 ffmpeg 预置"; return 0; }
+
+    local ver
+    ver="$(env PYTHONPATH="${SRC}" "${BOOT_PY}" -c \
+        "import json;print(json.load(open('${SRC}/pm/lock.json'))['packages']['ffmpeg']['version'])" 2>/dev/null)"
+    [ -n "${ver}" ] || { log "⚠ 读不到 ffmpeg 版本，跳过预置"; return 0; }
+    local entry="ffmpeg-${ver}-linux-x64"
+
+    if [ -x "${DATA_DIR}/tools/${entry}/bin/ffmpeg" ]; then
+        log "✓ ffmpeg 已在 ${entry}，跳过预置"
+        return 0
+    fi
+
+    local tmp; tmp="$(mktemp -d)"
+    if ! tar -xJf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1; then
+        log "⚠ 预置 ffmpeg 解包失败（继续走联网下载）"
+        rm -rf "${tmp}"
+        return 0
+    fi
+    local inner; inner="$(find "${tmp}" -mindepth 1 -maxdepth 1 -type d | head -1)"
+    [ -n "${inner}" ] || { log "⚠ 预置 ffmpeg 结构异常（继续走联网下载）"; rm -rf "${tmp}"; return 0; }
+
+    mkdir -p "${DATA_DIR}/tools"
+    rm -rf "${DATA_DIR}/tools/${entry:?}"
+    if ! mv "${inner}" "${DATA_DIR}/tools/${entry}"; then
+        log "⚠ 预置 ffmpeg 落盘失败（继续走联网下载）"
+        rm -rf "${tmp}"
+        return 0
+    fi
+    rm -rf "${tmp}"
+    chmod +x "${DATA_DIR}/tools/${entry}/bin/ffmpeg" 2>/dev/null || true
+
+    local sha key
+    sha="$(sha256sum "${tarball}" | cut -d' ' -f1)"
+    key="$(env PYTHONPATH="${SRC}" "${BOOT_PY}" -c \
+        "import hashlib;print(hashlib.sha256('${SRC}'.encode()).hexdigest()[:16])" 2>/dev/null)"
+
+    if env PYTHONPATH="${SRC}" "${BOOT_PY}" - \
+         "${DATA_DIR}/tools/facts.json" "${entry}" "${ver}" "${sha}" "${key}" >> "${LOG}" 2>&1 <<'PY'
+import json, os, sys
+from pathlib import Path
+from pm.store import tree_digest
+facts_path, entry, ver, sha, key = sys.argv[1:6]
+tools = os.path.dirname(facts_path)
+p = Path(facts_path)
+d = json.load(open(p, encoding="utf-8")) if p.is_file() else {"schema": 1}
+pkgs = d.setdefault("packages", {})
+pkgs["ffmpeg"] = {
+    "artifacts": [sha],
+    "digest": tree_digest(Path(tools) / entry),
+    "entry": entry,
+    "env": {"PATH": ["{{store}}/" + entry + "/bin"]},
+    "owners": [key] if key else [],
+    "target": "linux-x64",
+    "version": ver,
+}
+json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+print("facts 已登记 ffmpeg:", entry)
+PY
+    then
+        log "✓ ffmpeg 预置完成（facts 已登记，pm 不会重下）"
+    else
+        log "⚠ ffmpeg 预置写 facts 失败：pm 会重下一次（不致命）"
+    fi
+}
+
+### 装完清理：只删「确定可再生成」的东西，删前先量体积写日志（可回溯）。
+### ⚠ 不要碰 tools/ 下的 entry 目录本身：pm 的 facts.json 按目录内容算 digest，
+###   删掉 bin/ffmpeg 会被判定为损坏 → 下次启动自动重下 120MB。
+trim_install_footprint() {
+    local before after
+    before="$(du -sm "${DATA_DIR}" 2>/dev/null | cut -f1)"
+
+    # ① ffmpeg：ffplay（视频播放器，Hermes 零调用）+ doc + man 共 ~160MB
+    local ff
+    ff="$(ls -d "${DATA_DIR}"/tools/ffmpeg-* 2>/dev/null | head -1)"
+    if [ -n "${ff}" ] && [ -d "${ff}" ]; then
+        local freed=0 sz
+        for t in bin/ffplay doc man presets; do
+            [ -e "${ff}/${t}" ] || continue
+            sz="$(du -sm "${ff}/${t}" 2>/dev/null | cut -f1)"
+            rm -rf "${ff:?}/${t}" 2>/dev/null && freed=$((freed + ${sz:-0}))
+        done
+        if [ "${freed}" -gt 0 ]; then
+            log "✂ ffmpeg 裁剪：释放 ${freed} MB（保留 ffmpeg + ffprobe）"
+            # ⚠ pm 的 facts 记录的是「目录内容树哈希」（pm/store.py:tree_digest），
+            #   删文件后哈希不再匹配 → 下次启动判定损坏 → 重下 120MB。
+            #   裁剪后必须用 pm 自己的算法重算并回写 digest。
+            local facts="${DATA_DIR}/tools/facts.json"
+            if [ -f "${facts}" ] && [ -n "${BOOT_PY:-}" ]; then
+                if env PYTHONPATH="${SRC}" "${BOOT_PY}" - "${facts}" "$(basename "${ff}")" <<'PY' >> "${LOG}" 2>&1
+import json, sys
+from pm.store import tree_digest
+facts_path, entry_name = sys.argv[1], sys.argv[2]
+d = json.load(open(facts_path, encoding="utf-8"))
+pkgs = d.get("packages") or {}
+hit = [k for k, v in pkgs.items() if isinstance(v, dict) and v.get("entry") == entry_name]
+if not hit:
+    raise SystemExit(0)
+import os
+root = os.path.join(os.path.dirname(facts_path), entry_name)
+for k in hit:
+    pkgs[k]["digest"] = tree_digest(__import__("pathlib").Path(root))
+json.dump(d, open(facts_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+print("facts digest 已重算:", ",".join(hit))
+PY
+                then
+                    log "✓ facts.json 的 ffmpeg digest 已按裁剪后的目录重算"
+                else
+                    log "⚠ 重算 digest 失败：下次启动 pm 可能重装 ffmpeg（自愈，不致命）"
+                fi
+            fi
+        fi
+    fi
+
+    # ② uv 缓存：纯下载缓存，删了只是下次重下
+    local uc="${DATA_DIR}/.uv-cache"
+    if [ -d "${uc}" ]; then
+        local usz; usz="$(du -sm "${uc}" 2>/dev/null | cut -f1)"
+        rm -rf "${uc:?}" 2>/dev/null && [ "${usz:-0}" -gt 20 ] && log "✂ uv 缓存：释放 ${usz} MB"
+    fi
+
+    after="$(du -sm "${DATA_DIR}" 2>/dev/null | cut -f1)"
+    log "安装体积：${before} MB → ${after} MB"
+}
+
 ensure_uv
 install_source
+apply_pm_patch
 [ "${MODE}" = "--source-only" ] && { log "仅源码模式，结束"; exit 0; }
 bootstrap_python
+seed_preset_tools
 pm_install
+trim_install_footprint
 verify
 log "=== 完成 $(date -Is) ==="

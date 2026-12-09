@@ -1,10 +1,22 @@
 [
   {
-    "stepTitle": "Hermes Agent",
+    "stepTitle": "Hermes Desktop",
     "items": [
       {
         "type": "tips",
-        "helpText": "Hermes Agent 是 Nous Research 的自我进化 AI Agent。安装后从桌面图标打开控制台，在里面配置模型与 API Key（支持 Nous Portal、OpenRouter、OpenAI、自建端点等）。\n\n访问方式有两种：\n  · 飞牛桌面图标 → 走统一网关（飞牛登录态）\n  · http://<NAS地址>:9119 → 局域网直连\n两者都需要下面设置的面板密码登录。数据与工作区保存在 NAS 上，手机 / 平板 / 电脑共用一份。首次打开可能需要几秒初始化。"
+        "helpText": "飞牛原生打包版 Hermes：服务跑在 NAS 上，点桌面图标打开浏览器工作区。"
+      },
+      {
+        "type": "tips",
+        "helpText": "数据都在 NAS 上，会话、技能、工作区全设备共用一份。"
+      },
+      {
+        "type": "tips",
+        "helpText": "首次安装要联网拉取源码与依赖，装完即可离线使用。"
+      },
+      {
+        "type": "tips",
+        "helpText": "默认只走飞牛登录态，不额外开放端口。装好后可在「应用设置」改密码、代理和端口。"
       }
     ]
   },
@@ -13,7 +25,7 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "设置访问 Hermes 控制台的用户名与密码（可选）。\n\n填了密码：桌面图标与 http://<NAS地址>:9119 两条路径都能用，均需登录。\n留空：只允许飞牛桌面图标访问（走飞牛登录态），更安全、开箱即用。\n\n为什么填了密码才能直连：控制台要监听局域网地址才能被 :9119 访问，而 Hermes 的安全加固要求这种情形下必须启用登录，否则拒绝启动。\n\n密码以 600 权限保存在应用数据目录的 .env 里。之后可在「设置」页修改或清空。\n⚠ 升级安装会再次显示此页：留空【不会】清除你之前设的密码。"
+        "helpText": "这是 Hermes 自己的登录密码，与飞牛账号无关。"
       },
       {
         "type": "text",
@@ -28,97 +40,217 @@
         ]
       },
       {
-        "type": "text",
+        "type": "tips",
+        "helpText": "密码至少 8 位，保存在应用数据目录的 .env（600 权限）。"
+      },
+      {
+        "type": "password",
         "field": "wizard_auth_password",
-        "label": "登录密码（至少 8 位；留空=仅飞牛网关）",
+        "label": "登录密码",
         "rules": [
           {
-            "pattern": "^$|^.{8,128}$",
-            "message": "密码至少 8 位；留空则只允许飞牛桌面访问"
+            "required": true,
+            "message": "请设置至少 8 位密码"
+          },
+          {
+            "pattern": "^.{8,128}$",
+            "message": "密码至少 8 位"
           }
         ]
+      },
+      {
+        "type": "tips",
+        "helpText": "为什么必填：桌面图标走飞牛网关，任何能登录飞牛的用户都能打开它；没有密码等于把 Agent 的全部能力交给每个飞牛用户。"
+      },
+      {
+        "type": "tips",
+        "helpText": "升级安装也会显示本页，留空不会覆盖已设置的密码。"
       }
     ]
   },
   {
-    "stepTitle": "访问方式",
+    "stepTitle": "访问方式（默认关闭）",
     "items": [
       {
         "type": "tips",
-        "helpText": "本应用有两个界面：\n  · desktop —— 完整工作区（会话、群聊、技能、插件、终端、文件树），日常使用\n  · dashboard —— 管理面板（设置、密钥、日志、用量统计），排障用\n\n飞牛桌面图标【始终】打开 desktop，不受下面选项影响。\n下面只决定「能不能从局域网直接连端口」：\n  开 = 可用 http://<NAS地址>:9120（desktop）、:9119（dashboard）直连，需要面板密码\n  关 = 只能通过飞牛桌面图标访问，不额外暴露端口，更安全\n\n两者都关闭时，本应用只走飞牛统一网关（飞牛登录态），不监听局域网。"
+        "helpText": "默认不开放端口，只走飞牛登录态，最安全。"
+      },
+      {
+        "type": "tips",
+        "helpText": "desktop 是完整工作区（会话、技能、终端、文件），桌面图标默认打开它。"
+      },
+      {
+        "type": "tips",
+        "helpText": "dashboard 是管理面板（密钥、日志、用量），排障时用。"
+      },
+      {
+        "type": "tips",
+        "helpText": "怎么进 dashboard：打开下面的 dashboard 端口后访问 http://<NAS地址>:9220；关闭时网关只代理 desktop。"
       },
       {
         "type": "radio",
         "field": "wizard_webapp_port_access",
-        "label": "desktop 端口访问（http://NAS:9120）",
-        "initValue": "on",
+        "label": "desktop 端口直连（http://NAS:9221）",
+        "initValue": "off",
         "options": [
-          { "label": "允许（推荐，手机/平板可直接打开）", "value": "on" },
-          { "label": "禁止（只走飞牛桌面图标）", "value": "off" }
+          {
+            "label": "允许（手机/平板可直接打开）",
+            "value": "on"
+          },
+          {
+            "label": "禁止（默认，只走桌面图标）",
+            "value": "off"
+          }
         ]
       },
       {
         "type": "radio",
         "field": "wizard_dash_port_access",
-        "label": "dashboard 端口访问（http://NAS:9119）",
-        "initValue": "on",
+        "label": "dashboard 端口直连（http://NAS:9220）",
+        "initValue": "off",
         "options": [
-          { "label": "允许（保留升级前的用法）", "value": "on" },
-          { "label": "禁止（管理面板只走飞牛网关）", "value": "off" }
+          {
+            "label": "允许（排障用）",
+            "value": "on"
+          },
+          {
+            "label": "禁止（默认，不对外）",
+            "value": "off"
+          }
         ]
       }
     ]
   },
   {
-    "stepTitle": "网络代理（可选）",
+    "stepTitle": "网络（影响安装速度）",
     "items": [
       {
         "type": "tips",
-        "helpText": "安装时需要从网上下载 Hermes 源码、Python 运行时和依赖，请按你的网络情况选择。\n\n① 有 HTTP 代理（推荐，最稳）\n   在下面填代理地址，全程走代理。\n   例：http://192.168.1.10:7890（仅支持 http；若代理软件只开 socks5，请在其中开启 http 端口）。\n\n② 没有代理\n   留空即可。安装会自动在「直连 + 国内 GitHub 加速镜像」之间竞速，哪个快用哪个；PyPI 走清华镜像。\n   若直连和镜像都慢，安装会主动放弃慢的源，不会卡在几十 KB/s。\n\n安装失败时，可到「应用设置」补充代理后重启应用重试。"
+        "helpText": "【注意】不填代理也能装，但首次安装要下载约 400 MB，通常 10–30 分钟；填了代理一般 3–8 分钟。过程中请不要关闭应用中心页面。"
       },
       {
-        "type": "text",
-        "field": "wizard_proxy",
-        "label": "HTTP 代理地址（留空=直连）",
-        "rules": [
+        "type": "tips",
+        "helpText": "代理（可选）：选协议 → 填「主机:端口」。SOCKS5 已实测全链路可用（uv / git / curl / npm / pnpm 都认），速度取决于代理节点，与协议无关。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_proxy_scheme",
+        "label": "代理协议",
+        "initValue": "http",
+        "options": [
           {
-            "pattern": "^$|^https?://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%\\-]+$",
-            "message": "请填 http://主机:端口 形式，或留空"
+            "label": "HTTP / HTTPS（Clash 常见 7890）",
+            "value": "http"
+          },
+          {
+            "label": "SOCKS5（v2rayA 常见 20170）",
+            "value": "socks5"
           }
         ]
       },
       {
+        "type": "tips",
+        "helpText": "填「主机:端口」，例如 192.168.1.10:7890；留空 = 不使用代理。"
+      },
+      {
         "type": "text",
-        "field": "wizard_github_mirror",
-        "label": "GitHub 加速前缀（留空=自动竞速）",
+        "field": "wizard_proxy_host",
+        "label": "代理地址（主机:端口）",
         "initValue": "",
         "rules": [
           {
-            "pattern": "^$|^https?://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%\\-]+/?$",
+            "pattern": "^$|^[A-Za-z0-9._-]+:[0-9]{1,5}$|^[a-z]+://[^[:space:]]+$",
+            "message": "格式：主机:端口（如 192.168.1.10:7890），或留空"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "代理需要认证时填下面两项；不需要就留空。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_proxy_user",
+        "label": "代理用户名（可选）",
+        "initValue": "",
+        "rules": [
+          {
+            "pattern": "^[^[:space:]]{0,64}$",
+            "message": "不能含空格"
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "field": "wizard_proxy_pass",
+        "label": "代理密码（可选）",
+        "initValue": "",
+        "rules": [
+          {
+            "pattern": "^[^[:space:]]{0,128}$",
+            "message": "不能含空格"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "GitHub 加速前缀：例如 https://gh-proxy.com/ 。填了代理就不需要它；留空则自动在四个源之间竞速。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_github_mirror",
+        "label": "GitHub 加速前缀（可选）",
+        "initValue": "",
+        "rules": [
+          {
+            "pattern": "^$|^https?://[A-Za-z0-9._~:/?#@!$&'\"()*+,;=%-]+/?$",
             "message": "请填 https://gh-proxy.com/ 这样的前缀，或留空"
           }
         ]
       },
       {
+        "type": "tips",
+        "helpText": "PyPI 源：填了代理会用官方源（更快）；没填代理用清华镜像。留空即默认。"
+      },
+      {
         "type": "text",
         "field": "wizard_pypi_index_url",
-        "label": "PyPI 源（留空=清华镜像；有代理时自动用官方源）",
+        "label": "PyPI 源（可选）",
         "initValue": "",
         "rules": [
           {
-            "pattern": "^$|^https?://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%\\-]+/?$",
-            "message": "请填 https://pypi.tuna.tsinghua.edu.cn/simple 这样的地址，或留空"
+            "pattern": "^$|^https?://[A-Za-z0-9._~:/?#@!$&'\"()*+,;=%-]+/?$",
+            "message": "请填索引地址，或留空"
           }
         ]
       }
     ]
   },
   {
-    "stepTitle": "浏览器自动化（可选，按需装）",
+    "stepTitle": "浏览器自动化（可选）",
     "items": [
       {
         "type": "tips",
-        "helpText": "本包不含 Chromium（约 170 MB，多数人用不到），所以「浏览器 / 网页自动化」类工具默认不可用——doctor 里 browser-cdp / computer_use 显示「system dependency not met」属预期，不是故障。\n\n需要时在【终端】里装（SSH，或控制台里的终端页；不是 dashboard 网页上的按钮）：\n  hermes tools post-setup agent_browser\n首次会下载约 170 MB。装完浏览器类工具即可用。（也可交互式：hermes tools → 🌐 Browser Automation；不想装 Chromium 可选轻量的 Lightpanda 后端，纯文本、无截图。）\n\n若装完仍提示 Chromium 缺失：多为检测路径不一致，重启一次本应用即可（本包会自动把已安装的 Chromium 路径喂给 Hermes）。\n\n不装不影响主模型对话、定时任务等核心功能。"
+        "helpText": "本包默认不装 Chromium 和 cua-driver（合计约 400 MB），多数人用不到。"
+      },
+      {
+        "type": "tips",
+        "helpText": "需要网页自动化时，二选一：现在勾选，或以后在终端执行 hermes-desktop tools post-setup agent_browser。"
+      },
+      {
+        "type": "checkbox",
+        "field": "wizard_install_browser",
+        "label": "同时安装浏览器自动化（+约 400 MB）",
+        "options": [
+          {
+            "label": "勾选后在安装阶段一并下载",
+            "value": "true"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "不装不影响对话、定时任务、技能等核心功能。"
       }
     ]
   }

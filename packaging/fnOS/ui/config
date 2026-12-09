@@ -1,13 +1,13 @@
 {
     ".url": {
-        "hermes.Application": {
-            "title": "Hermes Agent",
+        "hermes-desktop.Application": {
+            "title": "Hermes Desktop",
             "icon": "images/icon_{0}.png",
             "type": "iframe",
             "protocol": "",
-            "gatewayPrefix": "/app/hermes",
-            "gatewaySocket": "hermes.sock",
-            "url": "/app/hermes",
+            "gatewayPrefix": "/app/hermes-desktop",
+            "gatewaySocket": "hermes-desktop.sock",
+            "url": "/app/hermes-desktop",
             "allUsers": true
         }
     }

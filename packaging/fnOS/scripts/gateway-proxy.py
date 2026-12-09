@@ -11,13 +11,13 @@ Unix Socket 请求转过去。
 
 前缀
 ====
-飞牛统一网关把 /app/hermes/** 转到 ${APP_DIR}/hermes.sock，且**不剥前缀**。
+飞牛统一网关把 /app/hermes-desktop/** 转到 ${APP_DIR}/hermes-desktop.sock，且**不剥前缀**。
 Hermes 前端是 React Router SPA，其 API/WS 基址取自 index.html 里注入的
 window.__HERMES_BASE_PATH__，而该值由服务端依据请求头 X-Forwarded-Prefix 生成
 （见 hermes_cli/dashboard_auth/prefix.py 与 web_server_dashboard.mount_spa）。
 所以本代理**不做任何 HTML 改写**，只需：
-  1. 剥掉 /app/hermes 前缀后转发到上游；
-  2. 给上游带 X-Forwarded-Prefix: /app/hermes。
+  1. 剥掉 /app/hermes-desktop 前缀后转发到上游；
+  2. 给上游带 X-Forwarded-Prefix: /app/hermes-desktop。
 服务端会据此改写 index.html 的资产 URL 并注入正确的 base path。
 
 安全
@@ -31,7 +31,7 @@ HERMES_GATEWAY_REQUIRE_TRIM=1，强制只有带 X-Trim-* 身份头的网关请�
 环境变量
 ========
   HERMES_GATEWAY_SOCKET       必填，socket 绝对路径
-  HERMES_GATEWAY_PREFIX       默认 /app/hermes
+  HERMES_GATEWAY_PREFIX       默认 /app/hermes-desktop
   HERMES_UPSTREAM_HOST        默认 127.0.0.1
   HERMES_UPSTREAM_PORT        默认 9119
   HERMES_GATEWAY_REQUIRE_TRIM 默认 0；为 1 时无 X-Trim-* 的请求返回 403
@@ -50,9 +50,9 @@ import sys
 import time
 
 SOCKET_PATH = os.environ.get("HERMES_GATEWAY_SOCKET", "")
-PREFIX = os.environ.get("HERMES_GATEWAY_PREFIX", "/app/hermes").rstrip("/")
+PREFIX = os.environ.get("HERMES_GATEWAY_PREFIX", "/app/hermes-desktop").rstrip("/")
 UP_HOST = os.environ.get("HERMES_UPSTREAM_HOST", "127.0.0.1")
-UP_PORT = int(os.environ.get("HERMES_UPSTREAM_PORT", "9119") or "9119")
+UP_PORT = int(os.environ.get("HERMES_UPSTREAM_PORT", "9220") or "9220")
 # 上游是 desktop（webapp，9120）还是 dashboard（9119）。两者路由不同：
 #   · dashboard 的会话页在 /sessions，且入口有竞态 bug（见下方入口重定向）
 #   · desktop 的会话就是根路径 '/'，没有 /sessions —— 重定向过去会落到未知路由
@@ -95,11 +95,11 @@ def strip_prefix(path: str) -> str:
         return path[len(PREFIX):] or "/"
     # ── 兜底：Desktop 用相对路径（base:'./'）构建，入口 URL 无尾斜杠时
     # 浏览器把基准目录算成 /app/，于是 ./assets/xxx.js 解析成 /app/assets/xxx.js
-    # （而不是 /app/hermes/assets/…）→ 404 白屏。实机 2026-11-06。
-    # 入口已补 302 到 /app/hermes/ 修正基准，但浏览器/中间件的 URL 规范化行为
+    # （而不是 /app/hermes-desktop/assets/…）→ 404 白屏。实机 2026-11-06。
+    # 入口已补 302 到 /app/hermes-desktop/ 修正基准，但浏览器/中间件的 URL 规范化行为
     # 未必一致，故这里对【静态资源路径】也接受 /app/assets/ 形式，剥掉 /app。
     # 只放行已知静态目录，绝不放行 /app/api/ 等业务路径（避免误把外部请求带进来）。
-    parent = PREFIX.rsplit("/", 1)[0] or "/"      # /app/hermes → /app
+    parent = PREFIX.rsplit("/", 1)[0] or "/"      # /app/hermes-desktop → /app
     if parent != PREFIX and path.startswith(parent + "/"):
         rest = path[len(parent):]                  # /assets/xxx.js
         for d in ("/assets/", "/fonts/", "/fonts-terminal/", "/ds-assets/",
@@ -119,7 +119,7 @@ def _split_target(target: str):
 
 
 # ── 在线更新控制端点 ─────────────────────────────────────────
-# 路径：/__hermes/update/{check,apply,status,version}
+# 路径：/__hermes/update/{check,apply,status,version}（不受应用重命名影响）
 # 权限：必须带 X-Trim-Isadmin（飞牛管理员），否则 403。
 # 实现：调上游 `hermes update`（源码在数据目录且带 .git）。
 UPDATE_SCRIPT = os.environ.get("HERMES_UPDATE_SCRIPT", "")
@@ -168,7 +168,7 @@ def find_cmd_main() -> str | None:
 
     ⚠ 它**不在**应用内容树里：fnOS 把 fpk 顶层的 cmd/ 装到 <appdata>/cmd/，
     而应用内容树（app.tgz 解出的东西）在 /vol1/@appcenter/<app>/。
-    实测真机路径是 /var/apps/hermes/cmd/main（/var/apps 是 fnOS 统一视图，
+    实测真机路径是 /var/apps/hermes-desktop/cmd/main（/var/apps 是 fnOS 统一视图，
     跨卷有效）。这里按可能性依次探测，全部落空返回 None。
     """
     # 首选由 cmd/main 自己注入的真实路径（零猜测）
@@ -181,13 +181,13 @@ def find_cmd_main() -> str | None:
         cands.append(os.path.join(env_dir, "main"))
     cands += [
         os.path.join(APP_ROOT, "cmd", "main"),   # 与代理同级（若布局不同）
-        "/var/apps/hermes/cmd/main",             # fnOS 统一视图（真机实测）
-        "/var/apps/hermes/target/cmd/main",
+        "/var/apps/hermes-desktop/cmd/main",             # fnOS 统一视图（真机实测）
+        "/var/apps/hermes-desktop/target/cmd/main",
     ]
-    # 全卷兜底：/vol*/@appcenter/hermes/cmd/main 与 @appdata
+    # 全卷兜底：/vol*/@appcenter/hermes-desktop/cmd/main 与 @appdata
     import glob as _glob
-    cands += _glob.glob("/vol*/@appcenter/hermes/cmd/main")
-    cands += _glob.glob("/vol*/@appdata/hermes/cmd/main")
+    cands += _glob.glob("/vol*/@appcenter/hermes-desktop/cmd/main")
+    cands += _glob.glob("/vol*/@appdata/hermes-desktop/cmd/main")
     for c in cands:
         if c and os.path.isfile(c):
             return c

@@ -6,7 +6,7 @@
 # stdout/stderr 与退出码被丢弃（同一份包全新安装则正常）。
 # 这里把关键信息写到 <data>/log/upgrade.log（数据目录升级失败也不会回滚），
 # 便于判断"升级流程到底走到了哪一步"。
-APP="hermes"
+APP="hermes-desktop"
 if [ -z "${TRIM_PKGVAR}" ] && [ -d "/var/apps/${APP}/var" ]; then
     TRIM_PKGVAR="$(readlink -f "/var/apps/${APP}/var")"
 fi

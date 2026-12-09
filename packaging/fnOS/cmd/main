@@ -11,7 +11,7 @@
 ###       时绑 0.0.0.0 以支持 http://<NAS>:端口 直连，并启用上游 basic auth）+
 ###        gateway-proxy.py（监听 Unix Socket，反代到回环端口）。
 ### 前端是 React Router SPA，原生支持路径前缀反代：代理只要发
-### X-Forwarded-Prefix: /app/hermes，服务端就改写 index.html 的资产 URL
+### X-Forwarded-Prefix: /app/hermes-desktop，服务端就改写 index.html 的资产 URL
 ### 并注入 window.__HERMES_BASE_PATH__，所以代理层无需改写 HTML。
 ###
 ### ⚠ 应用/依赖可能装在任意存储空间（/vol1、/vol2、…）。所有路径从
@@ -19,14 +19,14 @@
 ###
 ### status 约定：运行中 exit 0，未运行 exit 3（不是 1）。
 
-APP="hermes"
+APP="hermes-desktop"
 MODULE="hermes_cli.main"
-PORT="${TRIM_SERVICE_PORT:-9119}"
+PORT="${TRIM_SERVICE_PORT:-9220}"
 ### desktop（浏览器版工作区）的监听端口。上游默认 9120，这里同样允许 .env 覆盖
 ### （用户端口冲突时可改）。注意 fnOS 只对 manifest 的 service_port 做占用检查，
 ### 9120 需要本脚本自己预检（见 start_process 里的 desktop 端口探测）。
-WEBAPP_PORT="${HERMES_WEBAPP_PORT:-9120}"
-GATEWAY_PREFIX="/app/hermes"
+WEBAPP_PORT="${HERMES_WEBAPP_PORT:-9221}"
+GATEWAY_PREFIX="/app/hermes-desktop"
 
 ### TRIM_APPDEST 兜底：必须落到 target 链接指向的真目录。
 ### /var/apps/<app> 本身是真目录，readlink -f 不穿透它 —— 拿它当 APPDEST 会拼出
@@ -72,7 +72,7 @@ PY=""
 ### 打包预构建在 <app>/runtime/web_dist；`hermes update` 会把它重建到
 ### <data>/src/hermes_cli/web_dist —— 固定用打包那份 = 在线更新后「新后端 + 旧前端」。
 WEB_DIST="${APP_DIR}/runtime/web_dist"
-GATEWAY_SOCKET="${APP_DIR}/hermes.sock"
+GATEWAY_SOCKET="${APP_DIR}/hermes-desktop.sock"
 GATEWAY_PROXY="${APP_DIR}/gateway-proxy.py"
 DATA_DIR="${TRIM_PKGVAR}"
 ### PM 依赖环境：由上游 PM 自己管理（真实 venv）。
@@ -235,7 +235,7 @@ resolve_workspace() {
     if [ -n "${TRIM_DATA_SHARE_PATHS}" ]; then
         local IFS=':'
         for p in ${TRIM_DATA_SHARE_PATHS}; do
-            case "${p}" in */hermes/workspace) printf '%s' "${p}"; return 0 ;; esac
+            case "${p}" in */hermes-desktop/workspace) printf '%s' "${p}"; return 0 ;; esac
         done
         for p in ${TRIM_DATA_SHARE_PATHS}; do
             [ -n "${p}" ] && { printf '%s' "${p}"; return 0; }
@@ -441,27 +441,27 @@ dashboard_auth_env() {
 ###   连接也会命中 —— 那会让「已就绪」判定假阳性，掩盖真正的 bind 失败。
 ### 让 web_dist 同时适配「网关带前缀」与「端口直连无前缀」两种访问方式。
 ###
-### 背景：前端产物按 base=/app/hermes/ 构建（web-build.mjs 写死），index.html 里是
-###   <script src="/app/hermes/assets/index-xxx.js">
+### 背景：前端产物按 base=/app/hermes-desktop/ 构建（web-build.mjs 写死），index.html 里是
+###   <script src="/app/hermes-desktop/assets/index-xxx.js">
 ### 而 dashboard 只把静态资源挂在 /assets（上游 web_server_dashboard.py 的 mount）。
-###   · 经飞牛网关：gateway-proxy 先剥掉 /app/hermes 再转发 → 上游看到 /assets/… ✓
-###   · 端口直连：没有代理剥前缀 → /app/hermes/assets/… 命中 SPA 兜底路由，
+###   · 经飞牛网关：gateway-proxy 先剥掉 /app/hermes-desktop 再转发 → 上游看到 /assets/… ✓
+###   · 端口直连：没有代理剥前缀 → /app/hermes-desktop/assets/… 命中 SPA 兜底路由，
 ###     返回 index.html（text/html）；`type="module"` 脚本因 MIME 不符被浏览器
 ###     拒绝执行 → 登录页正常（服务端直出）、登录后白屏（实测报告 2026-11-02）。
 ###
-### 修法：在 web_dist 里给前缀做个指向自身的软链（app/hermes -> ..）。
+### 修法：在 web_dist 里给前缀做个指向自身的软链（app/hermes-desktop -> ..）。
 ### 上游的 SPA 兜底路由会按真实文件路径返回、并带正确 MIME，所以无需改上游代码。
 ### 只创建一次、幂等；web_dist 被在线更新整体替换后会丢失，故启动与更新后都要补。
 ensure_web_prefix_alias() {
     local dist="$1"
     [ -d "${dist}" ] || return 0
-    if [ -e "${dist}/app/hermes" ] && [ ! -L "${dist}/app/hermes" ]; then
+    if [ -e "${dist}/app/hermes-desktop" ] && [ ! -L "${dist}/app/hermes-desktop" ]; then
         # 已存在实体目录：不覆盖（可能是用户/上游自己放的），只提示。
-        log_msg "提示：${dist}/app/hermes 已存在且不是软链，跳过前缀别名"
+        log_msg "提示：${dist}/app/hermes-desktop 已存在且不是软链，跳过前缀别名"
         return 0
     fi
     mkdir -p "${dist}/app" 2>/dev/null || return 0
-    [ -L "${dist}/app/hermes" ] || ln -sfn .. "${dist}/app/hermes" 2>/dev/null || true
+    [ -L "${dist}/app/hermes-desktop" ] || ln -sfn .. "${dist}/app/hermes-desktop" 2>/dev/null || true
 }
 
 port_listening_at() {
@@ -528,6 +528,12 @@ find_node_bin() {
             printf '%s' "${d}"; return 0
         done
     done
+    # 兜底 0：PM 工具链自带的 node（<data>/tools/node-<ver>-<plat>/bin/node）
+    #        本包不再声明 install_dep_apps=nodejs_v*，node 由 pm install 随工具闭包
+    #        按 pm/lock.json 落板（版本 + sha256 锁定，x64/arm64 各自对应）。
+    for d in "${DATA_DIR}"/tools/node-*/bin/node; do
+        [ -x "${d}" ] && { printf '%s' "${d}"; return 0; }
+    done
     # 兜底：Hermes 托管 node（应用中心没有满足 versions 的版本时才用）。
     [ -x "${DATA_DIR}/node/bin/node" ] && { printf '%s' "${DATA_DIR}/node/bin/node"; return 0; }
     d="$(command -v node 2>/dev/null)" && [ -x "${d}" ] && { printf '%s' "${d}"; return 0; }
@@ -577,11 +583,21 @@ browser_env() {
     done < <(printf '%s\n' "${base}/browsers/"*/chrome | sort -Vr)
     # 兜底：用户手工建的稳定软链（若无 chrome-* 目录）
     [ -n "${p}" ] || { [ -x "${base}/chrome-current" ] && p="${base}/chrome-current"; }
+    # 兜底 2：pm 安装的 chromium（<data>/tools/chromium-<rev>/chrome-linux64/chrome）。
+    # 上游把 Chromium 当普通工具包下发，落点与 .agent-browser 不同；旧逻辑只认
+    # .agent-browser，于是「装了 chromium 也判定为空」，进而触发
+    # 「可选 env 空行 + exec env 无命令」的启动故障（实机 2026-12-09）。
+    if [ -z "${p}" ]; then
+        while IFS= read -r cand; do
+            [ -x "${cand}" ] && { p="${cand}"; break; }
+        done < <(printf '%s\n' "${DATA_DIR}"/tools/chromium-*/chrome-linux64/chrome \
+                                "${DATA_DIR}"/tools/chromium-*/chrome | sort -Vr)
+    fi
     [ -n "${p}" ] && printf "AGENT_BROWSER_EXECUTABLE_PATH='%s'" "${p}"
 }
 
 ### 面板入口说明（写给排查的人）：
-### ui/config 的入口是 /app/hermes（iframe）。飞牛统一网关把 /app/hermes/**
+### ui/config 的入口是 /app/hermes-desktop（iframe）。飞牛统一网关把 /app/hermes-desktop/**
 ### 转到 hermes.sock 且不剥前缀。gateway-proxy.py 剥掉前缀后转发到
 ### 127.0.0.1:PORT，并给上游发 X-Forwarded-Prefix，让 dashboard 生成带前缀的
 ### 资产 URL 与 __HERMES_BASE_PATH__。
@@ -615,10 +631,10 @@ gateway_supervisor_loop() {
     ### node 环境不靠参数传递：runuser 分支只传了 ws，参数化会在那条路径上丢失。
     ### 循环体自行用 node_env() 解析（HERMES_NODE + PATH，见其说明）。
     local gw_node="" _ne
-    _ne="$(node_env)" && [ -n "${_ne}" ] && gw_node="${_ne} \\"
+    _ne="$(node_env)" && [ -n "${_ne}" ] && gw_node="${_ne}"
     # 浏览器环境（Chromium 路径）：同一个 gateway 进程要跑 browser_exec，也需要它。
     local gw_browser="" _be
-    _be="$(browser_env)" && [ -n "${_be}" ] && gw_browser="${_be} \\"
+    _be="$(browser_env)" && [ -n "${_be}" ] && gw_browser="${_be}"
     ### 退出时带走自己 spawn 的 gateway 子进程。
     ### 为什么必须：单例保护 / stop 会 kill 掉本 supervisor，但若它正卡在 `wait`，
     ### 那个 gateway 会成孤儿、继续占着 profile → 新 supervisor 拉的 gateway 永远
@@ -640,6 +656,10 @@ gateway_supervisor_loop() {
         [ -f "${_wd}/.hermes-stale" ] && rm -f "${_wd}/.hermes-stale" 2>/dev/null || true
     fi
     local GW_CMD
+    ### ⚠ 下面这个字符串是 \-续行的命令链：**内部绝不能有注释行**。
+    ###   行尾 \ 后跟注释行 → bash 在注释处截断命令 → `exec env` 没有命令参数，
+    ###   只会打印一遍环境变量并 exit 0（2026-12-09 实机踩过，表现为 Bad Gateway）。
+    ###   可选 env（${gw_node}/${gw_browser}）必须与上一行同行，空值才不会留下空行。
     GW_CMD="cd '${SRC_DIR}' && exec env \
 HOME='${DATA_DIR}' \
 PYTHONPATH='${SRC_DIR}' \
@@ -655,9 +675,7 @@ HERMES_WRITE_SAFE_ROOT='${ws}' \
 HERMES_MANAGED_BY='trim-hermes-fnos' \
 HERMES_TUI_WS_ORPHAN_REAP_GRACE_S='300' \
 ${_WEBAPP_DIST_ENV} \
-TMPDIR='${ws}/tmp' TMP='${ws}/tmp' TEMP='${ws}/tmp' \
-${gw_node}
-${gw_browser}
+TMPDIR='${ws}/tmp' TMP='${ws}/tmp' TEMP='${ws}/tmp' ${gw_node} ${gw_browser} \
 '${PY}' -m ${MODULE} gateway run --external-supervisor"
 
     ### ⚠ 凭据必须同时进 gateway 进程（desktop 9120 的登录走它）。
@@ -841,9 +859,9 @@ start_process() {
         echo "应用缺少预构建前端（web_dist）" > "${TRIM_TEMP_LOGFILE}"
         return 1
     fi
-    # 端口直连需要：产物里的 /app/hermes/assets/… 能落到真实文件（见函数注释）。
+    # 端口直连需要：产物里的 /app/hermes-desktop/assets/… 能落到真实文件（见函数注释）。
     # ⚠ 源码树那份是 base='/' 构建（靠 X-Forwarded-Prefix 改写），不需要前缀软链；
-    #   打包那份把 /app/hermes 编译进了产物，需要。两者都建一次无害（幂等）。
+    #   打包那份把 /app/hermes-desktop 编译进了产物，需要。两者都建一次无害（幂等）。
     ensure_web_prefix_alias "${WEB_DIST}"
 
     # 可观测性：代码版本 vs 包版本。在线更新后两者会不一致（源码在 <data>/src，
@@ -852,7 +870,7 @@ start_process() {
 
     # desktop 的 config.yaml（webapp: 段）。必须在 gateway 起来【之前】写好：
     # 上游只在 gateway 启动时读一次，改完必须重启才生效。
-    # ⚠ fnOS 只对 manifest 的 service_port(9119) 做占用检查，9120 得我们自己看：
+    # ⚠ fnOS 只对 manifest 的 service_port(9220) 做占用检查，9221 得我们自己看：
     #   被占时 gateway 会 bind 失败 → desktop 不可用。降级为"仅回环 + 换个端口"
     #   没意义（用户访问的地址就变了），直接关掉 desktop 并让门户退回 dashboard。
     if webapp_enabled; then
@@ -903,14 +921,14 @@ start_process() {
     # node_env() 同时给 HERMES_NODE 和 PATH（后者才是 npx shim 的 shebang 所需）。
     local NODE_ENV="" _ne
     if _ne="$(node_env)" && [ -n "${_ne}" ]; then
-        NODE_ENV="${_ne} \\"
+        NODE_ENV="${_ne}"
         log_msg "TUI node: $(find_node_bin)"
     else
         log_msg "警告：未找到 node —— 对话页终端不可用，且浏览器/MCP 依赖无法 npx 安装"
     fi
     # 浏览器环境（Chromium 路径，见 browser_env 说明）
     local BROWSER_ENV="" _be
-    _be="$(browser_env)" && [ -n "${_be}" ] && BROWSER_ENV="${_be} \\"
+    _be="$(browser_env)" && [ -n "${_be}" ] && BROWSER_ENV="${_be}"
 
     ### 绑定地址与鉴权：配了面板密码 → 绑 0.0.0.0（支持 http://NAS:端口），
     ### 并注入 basic auth 三个变量（上游非回环绑定强制要求 auth provider）。
@@ -956,6 +974,15 @@ start_process() {
         log_msg "面板未配置密码 → dashboard 仅绑回环 127.0.0.1:${PORT}（仅飞牛网关可访问）"
     fi
 
+    ### ⚠ 本字符串内部不能有注释行；可选 env（${NODE_ENV}/${BROWSER_ENV}）必须与上一行同行。
+    ###
+    ### HERMES_DESKTOP_CHILD_PID=\$\$（值必须转义成 \$\$，否则赋值时就展开成 cmd/main 的 PID）
+    ### 用来声明「这个 dashboard 由本脚本持有」。原因：上游 backend 扫描
+    ### （hermes_cli/gateway_migrate_backends.py:315）把 ppid=1 的 dashboard 判成
+    ### detached，于是面板「系统」页弹出「Move to a single Hermes」；用户一旦点它，
+    ### 它会去装 systemd user service 并停掉我们的网关 —— fnOS 没有 D-Bus / linger，
+    ### 必然失败，还可能把正在跑的网关打断。标成 desktop-local 后该进程进
+    ### _NEVER_TOUCHED，卡片不再出现（已用 collect_backends() 实测：排除=True）。
     local CMD
     CMD="cd '${SRC_DIR}' && exec env \
 HOME='${DATA_DIR}' \
@@ -972,9 +999,8 @@ HERMES_WEB_DIST='${WEB_DIST}' \
 HERMES_WRITE_SAFE_ROOT='${ws}' \
 HERMES_MANAGED_BY='trim-hermes-fnos' \
 HERMES_TUI_WS_ORPHAN_REAP_GRACE_S='300' \
-TMPDIR='${ws}/tmp' TMP='${ws}/tmp' TEMP='${ws}/tmp' \
-${NODE_ENV}
-${BROWSER_ENV}
+HERMES_DESKTOP_CHILD_PID=\$\$ \
+TMPDIR='${ws}/tmp' TMP='${ws}/tmp' TEMP='${ws}/tmp' ${NODE_ENV} ${BROWSER_ENV} \
 '${PY}' -m ${MODULE} dashboard --host '${BIND_HOST}' --port '${PORT}' --no-open --skip-build"
 
     ### 顺序很关键：先 source 凭据脚本（在子 shell 里 export），再 exec env ——
@@ -1186,8 +1212,20 @@ do_update() {
     case "${sub}" in
         check|status) exec env HOME="${DATA_DIR}" HERMES_HOME="${DATA_DIR}" \
                           PYTHONPATH="${SRC_DIR}" "${py}" -m hermes_cli.main update --check ;;
-        apply|"")     exec env HOME="${DATA_DIR}" HERMES_HOME="${DATA_DIR}" \
-                          PYTHONPATH="${SRC_DIR}" "${py}" -m hermes_cli.main update ;;
+        apply|"")
+            # ⚠ 不能用 exec：升级会把源码树换成新 tag，我们的 pm 下载调优补丁
+            #   （timeout 120→30s / 重试 4→2）会被上游文件覆盖。升级完成后立刻重打。
+            #   重打失败不影响升级结果（只是下载慢一些），所以不参与退出码。
+            env HOME="${DATA_DIR}" HERMES_HOME="${DATA_DIR}" \
+                PYTHONPATH="${SRC_DIR}" "${py}" -m hermes_cli.main update
+            local rc=$?
+            local helper="${APP_DIR}/scripts/pm-patch.sh"
+            if [ "${rc}" -eq 0 ] && [ -f "${helper}" ]; then
+                bash "${helper}" "${SRC_DIR}" --quiet >> "${DATA_DIR}/log/install-runtime.log" 2>&1 \
+                    && log_msg "升级后已重打 pm 下载调优补丁" \
+                    || log_msg "⚠ 升级后 pm 补丁重打失败（下载会慢一些，功能正常）"
+            fi
+            return "${rc}" ;;
         *)            echo "用法：main update {check|apply}" >&2; return 1 ;;
     esac
 }
