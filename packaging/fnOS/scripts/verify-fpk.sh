@@ -184,7 +184,7 @@ else
     if [ "${SIZE}" -gt 272629760 ]; then
         fail "档位B 体积 $(du -h "${FPK}" | cut -f1) 超过 260MB —— wheelhouse/Python 预置异常膨胀"
     fi
-    for need in ./runtime/python.tar.gz ./runtime/requirements.lock; do
+    for need in runtime/python.tar.gz runtime/requirements.lock; do
         grep -qx -- "$need" <<<"${A}" || fail "档位B 缺少 ${need}"
     done
     if ! grep -q '^runtime/wheelhouse/' <<<"${A}"; then
