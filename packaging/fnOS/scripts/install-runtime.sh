@@ -635,7 +635,20 @@ PY
     # ⚠ 这只加速「装包」；universal 解析仍可能需要 git（拉 android 的 psutil 元数据）。
     #   用 find-links 而不是 --no-index：lock 里若有 wheelhouse 没有的包（如新插件依赖），
     #   还能回落到网络，不至于直接失败。
-    if [ -d "${APP_DIR}/runtime/wheelhouse" ]; then
+    ### 预置 wheelhouse：包内是 wheelhouse.tar.xz（解一次就够、少 114 个 inode），
+    ### 解到 <data>/wheelhouse 而不是 APP_DIR —— 装完 trim 会删掉，不长期占盘。
+    local _wh="${DATA_DIR}/wheelhouse"
+    if [ ! -d "${_wh}" ] && [ -f "${APP_DIR}/runtime/wheelhouse.tar.xz" ]; then
+        local _t0; _t0=$(date +%s)
+        mkdir -p "${_wh}"
+        tar -xf "${APP_DIR}/runtime/wheelhouse.tar.xz" --use-compress-program='xz -d -T0' -C "${DATA_DIR}" \
+            && log "✓ 预置 wheelhouse 已解出（$(( $(date +%s) - _t0 ))s，$(ls "${_wh}" 2>/dev/null | wc -l) 个 wheel）" \
+            || log "⚠ wheelhouse 解包失败：本次退回联网下载"
+    fi
+    if [ -d "${_wh}" ] && [ "$(ls "${_wh}" | wc -l)" -gt 0 ]; then
+        envs+=("UV_FIND_LINKS=${_wh}")
+        log "预置 wheelhouse: ${_wh} ($(ls "${_wh}" | wc -l) 个) —— uv 优先本地取，装完即删"
+    elif [ -d "${APP_DIR}/runtime/wheelhouse" ]; then
         envs+=("UV_FIND_LINKS=${APP_DIR}/runtime/wheelhouse")
         log "预置 wheelhouse: ${APP_DIR}/runtime/wheelhouse ($(ls "${APP_DIR}/runtime/wheelhouse" | wc -l) 个)"
     fi
@@ -1028,6 +1041,13 @@ PY
                 fi
             fi
         fi
+    fi
+
+    ### ② wheelhouse：装完即删（uv 已把 wheel 收进 <data>/cache/uv，重建不必再解包）
+    local whd="${DATA_DIR}/wheelhouse"
+    if [ -d "${whd}" ]; then
+        local wsz; wsz="$(du -sm "${whd}" 2>/dev/null | cut -f1)"
+        rm -rf "${whd:?}" 2>/dev/null && [ "${wsz:-0}" -gt 10 ] && log "✂ wheelhouse：释放 ${wsz} MB（uv 缓存已留副本）"
     fi
 
     ### ② uv 缓存：只清我们自己用的那个（<data>/.uv-cache，install-runtime 里几次 uv 调用用的）。

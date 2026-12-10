@@ -76,7 +76,8 @@ case "${PRESET}" in
     full|all)                     PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 ;;
     offline|离网)                 PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 HERMES_PRESET_TOOLS=1 ;;
     cn|store|国内)                PRESET=""; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 \
-                                    HERMES_PRESET_FFMPEG_TRIM=2 HERMES_PRESET_TOOLS="uv,python,ripgrep,node"
+                                    HERMES_PRESET_FFMPEG_TRIM=2 HERMES_PRESET_TOOLS="uv,python,ripgrep,node" \
+                                    HERMES_PRESET_WHEELS=1
                                   PRESET_XZ=1 ;;
     *) echo "✗ 未知档位：${PRESET}；可用 online / wheel / src / src+ffmpeg / wheel+src / full"; exit 1 ;;
 esac
@@ -270,7 +271,7 @@ echo "${UPSTREAM_REF_V:-v0.22.5}" > "${APP_DIR}/upstream-ref"
 # 需要离网兜底时设 HERMES_PRESET_PYTHON=1，把 CPython 压缩包也塞进包。
 # 收益：安装期下载 900 MB → ~60 MB（只剩源码 clone，保留 .git 与 hermes update）
 # 代价：fpk 4 MB → ~55 MB（含 CPython 时 ~130 MB）
-if [ "${PRESET}" = "B" ]; then
+if [ "${PRESET}" = "B" ] || [ "${HERMES_PRESET_WHEELS:-0}" = "1" ]; then
     echo "[build] 档位 B：预置 wheelhouse（CPython 由应用中心 python314 提供）"
     if [ "${HERMES_PRESET_PYTHON:-0}" = "1" ]; then
         PY_VERSION="${HERMES_PY_VERSION:-}"
@@ -312,6 +313,11 @@ if [ "${PRESET}" = "B" ]; then
                --extra wake-openwakeword --extra uvloop)
     ( cd "${SRC}" && uv "${UV_EXPORT[@]}" -o "${RT}/requirements.lock" ) \
         || { echo "✗ uv export 失败"; exit 1; }
+    WH_CACHE="${PKG_DIR}/.cache/wheelhouse"
+    if [ "$(ls "${WH_CACHE}" 2>/dev/null | wc -l)" -gt 0 ]; then
+        cp -a "${WH_CACHE}/." "${RT}/wheelhouse/" 2>/dev/null || { mkdir -p "${RT}/wheelhouse"; cp -a "${WH_CACHE}/." "${RT}/wheelhouse/"; }
+        echo "[build]   wheelhouse 复用缓存（$(ls "${RT}/wheelhouse" | wc -l) 个）"
+    else
     echo "[build]   下载 wheelhouse（pip download，用构建机 python3 的 pip）…"
     # ⚠ uv 没有 `pip download` 子命令（实测 0.13.5：unrecognized subcommand）。
     #   用标准 pip download：构建机 python3 自带 pip，语义一致
@@ -382,8 +388,17 @@ if [ "${PRESET}" = "B" ]; then
         "${PIP_PY}" -m ensurepip --upgrade >> /dev/null 2>&1             || { echo "✗ ${PIP_PY} 无 pip 且 ensurepip 失败"; exit 1; }
     fi
     "${PIP_PY}" -m pip "${PIP_ARGS[@]}" 2>&1 | tail -20         || { echo "✗ wheelhouse 下载失败（上方为 pip 输出）"; exit 1; }
+    mkdir -p "${WH_CACHE}"; cp -a "${RT}/wheelhouse/." "${WH_CACHE}/" 2>/dev/null || true
+    fi
     _wh="$(ls "${RT}/wheelhouse" 2>/dev/null | wc -l)"
     echo "[build]   wheelhouse ✓ (${_wh} 个, $(du -sh "${RT}/wheelhouse" | cut -f1))"
+    ### 压成单档：wheels 本身是 zip，xz 只省 ~2MB（实测 84→82），但装机一次 tar 解完、
+    ### 少 114 个 inode，也不受 fnpack 拍平权限影响。
+    if [ "${PRESET_XZ:-0}" = "1" ] && [ -d "${RT}/wheelhouse" ]; then
+        tar -cf "${RT}/wheelhouse.tar.xz" --use-compress-program='xz -6 -T0' -C "${RT}" wheelhouse
+        rm -rf "${RT}/wheelhouse"
+        echo "[build]   wheelhouse → wheelhouse.tar.xz $(du -h "${RT}/wheelhouse.tar.xz" | cut -f1)"
+    fi
     ### 闸门：B 档的核心价值就是「不联网装依赖」，空 wheelhouse 等于白打 25MB 包。
     [ "${_wh}" -gt 0 ] || { echo "✗ 档位 B 的 wheelhouse 为空（pip 把依赖全判为不适用）→ 拒绝出包"; exit 1; }
 fi
@@ -882,12 +897,12 @@ cp -r "${PKG_DIR}/wizard" "${STAGE}/wizard"
 if [ -f "${STAGE}/wizard/install" ]; then
     _src_note=""; _wh_note=""; _tools_note=""
     [ "${HERMES_PRESET_SRC:-0}" = "1" ] && _src_note="1"
-    [ "${PRESET:-}" = "B" ] && _wh_note="1"
+    { [ "${PRESET:-}" = "B" ] || [ "${HERMES_PRESET_WHEELS:-0}" = "1" ]; } && _wh_note="1"
     [ "${HERMES_PRESET_TOOLS:-0}" != "0" ] && _tools_note="1"
 
     if [ -n "${_src_note}${_tools_note}" ] && [ -n "${_wh_note}" ]; then
         _ins="源码、工具闭包与 Python 依赖都已打在包里，安装基本不联网。装完即可离线使用。"
-        _net="【注意】本包几乎不需要下载，未加代理首次也只要 1–2 分钟。过程中请不要关闭应用中心页面。"
+        _net="【注意】源码、工具与 Python 依赖都已预置，安装几乎不联网（只剩 npm/pnpm 约 30 MB）：未加代理首次约 1–2 分钟。过程中请不要关闭应用中心页面。"
     elif [ -n "${_src_note}" ] && [ -n "${_tools_note}" ]; then
         _ins="源码与常用工具（uv / Python / Node / ripgrep / ffmpeg）已打在包里，安装时只需下载 Python 依赖与 npm、pnpm（合计约 130 MB）。装完即可离线使用。"
         _net="【注意】不填代理也能装：本包已预置源码与工具，实际只下载 Python 依赖约 130 MB。实测未加代理首次约 4–5 分钟、装过一次再装约 1.5 分钟；加代理通常 1–2 分钟。过程中请不要关闭应用中心页面。"

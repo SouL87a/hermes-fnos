@@ -67,7 +67,7 @@
       {
         "type": "radio",
         "field": "wizard_dash_port_access",
-        "label": "旧管理面板 9220（默认不启动）",
+        "label": "旧管理面板 9220（官方已弃用，默认不启动）",
         "options": [
           {
             "label": "允许（排障用）",

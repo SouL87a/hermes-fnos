@@ -81,7 +81,7 @@
       },
       {
         "type": "tips",
-        "helpText": "9220 是旧管理面板（上游已标记弃用）。本包默认【不启动它】——关掉就是连进程都不起，不占端口。"
+        "helpText": "9220 是旧管理面板（官方已弃用，替代方案是 desktop/webapp）。本包默认【不启动它】——关掉就是连进程都不起，不占端口。"
       },
       {
         "type": "tips",
@@ -106,7 +106,7 @@
       {
         "type": "radio",
         "field": "wizard_dash_port_access",
-        "label": "旧管理面板 9220（默认不启动）",
+        "label": "旧管理面板 9220（官方已弃用，默认不启动）",
         "initValue": "off",
         "options": [
           {

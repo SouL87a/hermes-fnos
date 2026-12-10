@@ -271,7 +271,8 @@ else
     # ── ④ 工具闭包预置（offline）──
     # pm install 第一步发布 lock 里全部工具；不预置就要联网下 ~272MB（含 ffmpeg）。
     if [ "${T}" = "2" ]; then
-        # cn 档只预置「国内网络不友好」的 GitHub 系工具 + ffmpeg；PyPI/node/npm/pnpm 不预置
+        # cn 档预置「国内网络不友好」的 GitHub 系工具 + 裁剪 ffmpeg + Python 依赖 wheel；
+        # 只有 npm/pnpm 由 pm 自己下（实测 registry 快，且布局特殊不好预置）
         for tf in uv.tar.xz python.tar.xz ripgrep.tar.gz node.tar.xz; do
             if grep -qx -- "runtime/tools/${tf}" <<<"${A}"; then
                 ok "档位 ${MODE}：含 GitHub 系工具 runtime/tools/${tf}"
@@ -279,11 +280,11 @@ else
                 fail "档位 ${MODE} 缺少 runtime/tools/${tf}（该档位声明要预置它）"
             fi
         done
-        for tf in wheelhouse; do
-            if grep -q '^runtime/wheelhouse/' <<<"${A}"; then
-                ok "档位 ${MODE}：额外带 wheelhouse（可选，不影响）"
-            fi
-        done
+        if grep -qx -- 'runtime/wheelhouse.tar.xz' <<<"${A}" || grep -q '^runtime/wheelhouse/' <<<"${A}"; then
+            ok "档位 ${MODE}：含预置 wheelhouse（装机不下载 PyPI 依赖）"
+        else
+            fail "档位 ${MODE} 声明预置 wheelhouse，但包里没有 runtime/wheelhouse.tar.xz"
+        fi
     fi
     if [ "${T}" = "1" ]; then
         for tf in uv.tar.xz node.tar.xz npm.tgz pnpm.tgz python.tar.xz ripgrep.tar.gz; do
