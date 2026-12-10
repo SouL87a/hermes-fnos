@@ -1,7 +1,7 @@
 appname               = hermes-desktop
 version               = 0.1.0
 display_name          = Hermes Desktop
-desc                  = Nous Research 开源的自我进化 AI Agent。飞牛原生打包版（非 Docker）：服务端跑在 NAS 上，飞牛桌面直接打开浏览器版工作区（Desktop）——会话、群聊、技能、插件、终端、文件树；数据保存在 NAS 上，全设备共用一份。默认走飞牛统一网关，也可按需开启 http://NAS地址:9221（Desktop）与 :9220（管理面板）局域网直连。安装时从上游获取源码与依赖（需联网，支持代理），之后可用应用内 update 跟随官方更新。
+desc                  = Nous Research 开源的自我进化 AI Agent。飞牛原生打包版（非 Docker）：服务端跑在 NAS 上，飞牛桌面直接打开浏览器版工作区（Desktop）——会话、群聊、技能、插件、终端、文件树；数据保存在 NAS 上，全设备共用一份。默认走飞牛统一网关；可另开 http://NAS地址:9221（Desktop 工作区）局域网直连；旧管理面板 9220 默认不启动，需要排障时在应用设置里开启。安装时从上游获取源码与依赖（需联网，支持代理），之后可用应用内 update 跟随官方更新。
 platform              = x86
 os_min_version        = 1.1.3100
 source                = thirdparty
@@ -16,7 +16,7 @@ desktop_uidir         = ui
 desktop_applaunchname = hermes-desktop.Application
 gatewayPrefix         = /app/hermes-desktop
 gatewaySocket         = hermes-desktop.sock
-service_port          = 9220
+service_port          = 9221
 checkport             = true
 ctl_stop              = true
 install_dep_apps      = nodejs_v26>26.0.0:python314

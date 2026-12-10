@@ -52,7 +52,7 @@ import time
 SOCKET_PATH = os.environ.get("HERMES_GATEWAY_SOCKET", "")
 PREFIX = os.environ.get("HERMES_GATEWAY_PREFIX", "/app/hermes-desktop").rstrip("/")
 UP_HOST = os.environ.get("HERMES_UPSTREAM_HOST", "127.0.0.1")
-UP_PORT = int(os.environ.get("HERMES_UPSTREAM_PORT", "9220") or "9220")
+UP_PORT = int(os.environ.get("HERMES_UPSTREAM_PORT", "9221") or "9221")
 # 上游是 desktop（webapp，9120）还是 dashboard（9119）。两者路由不同：
 #   · dashboard 的会话页在 /sessions，且入口有竞态 bug（见下方入口重定向）
 #   · desktop 的会话就是根路径 '/'，没有 /sessions —— 重定向过去会落到未知路由

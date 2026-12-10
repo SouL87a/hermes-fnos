@@ -21,11 +21,21 @@
 
 APP="hermes-desktop"
 MODULE="hermes_cli.main"
-PORT="${TRIM_SERVICE_PORT:-9220}"
-### desktop（浏览器版工作区）的监听端口。上游默认 9120，这里同样允许 .env 覆盖
-### （用户端口冲突时可改）。注意 fnOS 只对 manifest 的 service_port 做占用检查，
-### 9120 需要本脚本自己预检（见 start_process 里的 desktop 端口探测）。
-WEBAPP_PORT="${HERMES_WEBAPP_PORT:-9221}"
+### 端口角色（2026-12-10 定）：
+###   SERVICE_PORT  manifest 的 service_port → 就是 desktop（webapp）端口，【始终监听】。
+###                 飞牛拿它做应用健康探测，所以它不能是可选的。
+###   WEBAPP_PORT   desktop 的实际监听端口，默认等于 SERVICE_PORT。
+###   DASH_PORT     旧 Dashboard 端口（9220）。**是否启动/监听完全看向导开关**
+###                 DASH_PORT_ACCESS：on → 0.0.0.0:DASH_PORT；off → 进程都不起。
+###                 不做任何 9220→9221 转发（用户明确否决：那没有意义）。
+SERVICE_PORT="${TRIM_SERVICE_PORT:-9221}"
+WEBAPP_PORT="${HERMES_WEBAPP_PORT:-${SERVICE_PORT}}"
+if [ "${WEBAPP_PORT}" != "${SERVICE_PORT}" ]; then
+    echo "警告：HERMES_WEBAPP_PORT=${WEBAPP_PORT} 与 manifest service_port=${SERVICE_PORT} 不一致，" \
+         "飞牛的健康探测会打不到 desktop。" >&2
+fi
+DASH_PORT="${HERMES_DASH_PORT:-9220}"
+PORT="${DASH_PORT}"        # 旧代码里 PORT 一律指 Dashboard 端口
 GATEWAY_PREFIX="/app/hermes-desktop"
 
 ### TRIM_APPDEST 兜底：必须落到 target 链接指向的真目录。
@@ -322,11 +332,18 @@ webapp_enabled() {
 ### 默认 desktop；desktop 不可用（源码不带 webapp / 没装 bundle）时自动退回
 ### dashboard，保证门户永远有东西可看，而不是 502。
 ### ⚠ 与端口开关无关：关掉 WEBAPP_PORT_ACCESS 只是让它绑回环，网关仍能访问。
+dash_enabled() {
+    # 向导/设置页开关：off = 不启动、不监听（不是绑回环）
+    env_flag_on DASH_PORT_ACCESS
+}
+
 gateway_upstream_port() {
     if webapp_enabled; then
         printf '%s' "${WEBAPP_PORT}"
-    else
+    elif dash_enabled; then
         printf '%s' "${PORT}"
+    else
+        printf '%s' ""      # 两个都没有：调用方必须报错退出，不能起一个空转的 proxy
     fi
 }
 
@@ -472,7 +489,7 @@ port_listening_at() {
         /proc/net/tcp /proc/net/tcp6 2>/dev/null
 }
 
-port_listening() { port_listening_at "${PORT}"; }
+port_listening() { port_listening_at "${SERVICE_PORT}"; }   # 健康探测看真实 UI 端口
 
 ### 谁在监听某端口：输出 "pid 命令名"，找不到则输出空。
 ### 只用于日志诊断（端口冲突时用户需要知道去关哪个应用）。
@@ -497,7 +514,7 @@ port_owner_at() {
     return 0
 }
 
-port_owner() { port_owner_at "${PORT}"; }
+port_owner() { port_owner_at "${SERVICE_PORT}"; }
 
 ### 查找 node —— 对话页的 TUI 终端、以及 npx 驱动的流程（装浏览器 / MCP 依赖）需要它。
 ### 为什么必须显式给：上游找 node 时优先读 $HERMES_NODE；未设时它会走自己的运行时
@@ -870,13 +887,17 @@ start_process() {
 
     # desktop 的 config.yaml（webapp: 段）。必须在 gateway 起来【之前】写好：
     # 上游只在 gateway 启动时读一次，改完必须重启才生效。
-    # ⚠ fnOS 只对 manifest 的 service_port(9220) 做占用检查，9221 得我们自己看：
+    # ⚠ fnOS 只对 manifest 的 service_port(9221，= desktop) 做占用检查；9220 起了才要看：
     #   被占时 gateway 会 bind 失败 → desktop 不可用。降级为"仅回环 + 换个端口"
     #   没意义（用户访问的地址就变了），直接关掉 desktop 并让门户退回 dashboard。
     if webapp_enabled; then
         if port_listening_at "${WEBAPP_PORT}"; then
             log_msg "警告：desktop 端口 ${WEBAPP_PORT} 已被占用（$(port_owner_at "${WEBAPP_PORT}" 2>/dev/null || echo 未知进程)）"
-            log_msg "      → 本次不启用 desktop，统一网关退回 dashboard:${PORT}"
+            if dash_enabled; then
+                log_msg "      → 本次不启用 desktop，统一网关退回 dashboard:${DASH_PORT}"
+            else
+                log_msg "      → 本次不启用 desktop，且 9220 Dashboard 已关闭 → 门户将无可用入口"
+            fi
             log_msg "      要启用 desktop，请停用占用 ${WEBAPP_PORT} 的应用，或把 HERMES_WEBAPP_PORT 改成别的端口。"
             WEBAPP_DISABLED=1
         fi
@@ -910,8 +931,8 @@ start_process() {
     fi
     rm -f "${GATEWAY_SOCKET}"
 
-    log_msg "Starting Hermes dashboard (gateway + loopback port) ..."
-    log_msg "PY=${PY}  APP_DIR=${APP_DIR}  HOME=${DATA_DIR}  WS=${ws}  PORT=${PORT}  SOCK=${GATEWAY_SOCKET}"
+    log_msg "Starting Hermes (gateway + desktop:${SERVICE_PORT}$(dash_enabled && printf ' + dash:%s' "${DASH_PORT}")) ..."
+    log_msg "PY=${PY}  APP_DIR=${APP_DIR}  HOME=${DATA_DIR}  WS=${ws}  SERVICE_PORT=${SERVICE_PORT}  DASH=$([ "$(dash_enabled && echo 1 || echo 0)" = 1 ] && echo on || echo off)  SOCK=${GATEWAY_SOCKET}"
 
     # 主服务：binding 由下方 dashboard_auth_env 决定（有密码→0.0.0.0 + basic auth；
     # 无密码→仅回环，不触发上游的强制鉴权门）。
@@ -962,10 +983,10 @@ start_process() {
         ### 仍会起来 → 飞牛桌面点进去是 502，且日志里只有一行 uvicorn 报错。
         ### 这里提前检测并明确降级：退回仅回环（端口不再对外）+ 把占用者写进日志。
         ### ⚠ 只降级【绑定】，不动 AUTH_ENV —— gateway 仍需要它做登录。
-        if [ "${BIND_HOST}" = "0.0.0.0" ] && port_listening; then
+        if [ "${BIND_HOST}" = "0.0.0.0" ] && port_listening_at "${DASH_PORT}"; then
             local _owner
-            _owner="$(port_owner 2>/dev/null)"
-            log_msg "警告：端口 ${PORT} 已被占用（${_owner:-未知进程}）→ 端口直连不可用；"
+            _owner="$(port_owner_at "${DASH_PORT}" 2>/dev/null)"
+            log_msg "警告：端口 ${DASH_PORT} 已被占用（${_owner:-未知进程}）→ 端口直连不可用；"
             log_msg "      本次改为仅绑回环，飞牛统一网关入口不受影响。"
             log_msg "      要启用 http://NAS:${PORT} 直连，请停用/卸载占用该端口的应用后重启本应用。"
             BIND_HOST="127.0.0.1"
@@ -1008,12 +1029,20 @@ TMPDIR='${ws}/tmp' TMP='${ws}/tmp' TEMP='${ws}/tmp' ${NODE_ENV} ${BROWSER_ENV} \
     local RUNNER="${CMD}"
     [ -n "${AUTH_ENV}" ] && RUNNER="${AUTH_ENV}; ${CMD}"
 
-    if [ "$(id -un)" = "${TRIM_USERNAME}" ]; then
-        bash -c "${RUNNER}" >> "${LOG_FILE}" 2>&1 &
+    local DASH_STARTED=0
+    if dash_enabled; then
+        if [ "$(id -un)" = "${TRIM_USERNAME}" ]; then
+            bash -c "${RUNNER}" >> "${LOG_FILE}" 2>&1 &
+        else
+            runuser -u "${TRIM_USERNAME}" -- bash -c "${RUNNER}" >> "${LOG_FILE}" 2>&1 &
+        fi
+        printf "%s" "$!" > "${PID_FILE}"
+        DASH_STARTED=1
     else
-        runuser -u "${TRIM_USERNAME}" -- bash -c "${RUNNER}" >> "${LOG_FILE}" 2>&1 &
+        ### 向导里把 9220 关了 → 连进程都不起来（用户明确要求：关闭就是关闭）
+        rm -f "${PID_FILE}"
+        log_msg "旧 Dashboard 未启动（DASH_PORT_ACCESS=off）：${DASH_PORT} 不监听；只服务 desktop:${WEBAPP_PORT}"
     fi
-    printf "%s" "$!" > "${PID_FILE}"
 
     # 网关代理：Unix Socket → 回环端口，剥前缀 + 发 X-Forwarded-Prefix。
     # 目标端口由 gateway_upstream_port 决定：默认 desktop（9120），
@@ -1025,6 +1054,11 @@ TMPDIR='${ws}/tmp' TMP='${ws}/tmp' TEMP='${ws}/tmp' ${NODE_ENV} ${BROWSER_ENV} \
     fi
     local UP_PORT UP_KIND
     UP_PORT="$(gateway_upstream_port)"
+    if [ -z "${UP_PORT}" ]; then
+        log_msg "启动失败：desktop 不可用（源码不带 webapp 或 bundle 缺失），且向导已关闭 ${DASH_PORT} Dashboard → 没有可服务的入口"
+        echo "desktop 与 Dashboard 均不可用" > "${TRIM_TEMP_LOGFILE}"
+        return 1
+    fi
     if [ "${UP_PORT}" = "${WEBAPP_PORT}" ]; then UP_KIND="desktop"; else UP_KIND="dashboard"; fi
     log_msg "统一网关 → 127.0.0.1:${UP_PORT}（${UP_KIND}）"
     local GW_CMD
@@ -1063,8 +1097,13 @@ HERMES_GATEWAY_DEBUG='1' \
     # 就绪：TCP 回环监听 + Unix Socket
     local i=0
     while [ "${i}" -lt 90 ]; do
-        if port_listening && [ -S "${GATEWAY_SOCKET}" ]; then
-            log_msg "started, port ${PORT} + socket ${GATEWAY_SOCKET} (PID=$(cat "${PID_FILE}" 2>/dev/null))"
+        if { port_listening_at "${SERVICE_PORT}" || { [ "${DASH_STARTED:-0}" = "1" ] && port_listening_at "${DASH_PORT}"; }; } \
+           && [ -S "${GATEWAY_SOCKET}" ]; then
+            if [ "${DASH_STARTED}" = "1" ]; then
+                log_msg "started, port ${SERVICE_PORT}(desktop) + ${DASH_PORT}(dash) + socket ${GATEWAY_SOCKET}"
+            else
+                log_msg "started, port ${SERVICE_PORT}(desktop) + socket ${GATEWAY_SOCKET}（dash 未启用）"
+            fi
             return 0
         fi
         pid_alive "$(read_pid)" || { log_msg "警告：Hermes 进程提前退出，详见日志"; return 1; }

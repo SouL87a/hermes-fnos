@@ -349,7 +349,8 @@ fi
 
 ### ── 端口访问开关（向导 wizard_webapp_port_access / wizard_dash_port_access）──
 ### 写入 .env：WEBAPP_PORT_ACCESS / DASH_PORT_ACCESS（on/off）。
-### 语义见 cmd/main 的 env_flag_on：开=绑 0.0.0.0，关=只绑回环。
+### 语义见 cmd/main：WEBAPP_PORT_ACCESS 开=绑 0.0.0.0、关=只绑回环；
+  ### DASH_PORT_ACCESS 开=起 9220 Dashboard、关=【进程都不启动】（2026-12-10 改）。
 ### ⚠ 升级重跑向导时字段可能缺失 → 缺失则【保留原值】，不要写默认值覆盖用户选择。
 write_port_flag() {
     local key="$1" val="$2"

@@ -113,8 +113,8 @@ else
 fi
 
 # ── manifest 关键字段 ─────────────────────────────────────
-grep -q '^service_port[[:space:]]*=[[:space:]]*9220' "${X}/manifest" \
-    || fail "manifest 缺少 service_port = 9220"
+grep -q '^service_port[[:space:]]*=[[:space:]]*9221' "${X}/manifest" \
+    || fail "manifest 缺少 service_port = 9221（desktop 是真实 UI 端口，飞牛拿它做健康探测）"
 grep -q '^checkport[[:space:]]*=[[:space:]]*true' "${X}/manifest" \
     || fail "manifest 缺少 checkport"
 # 应用信息：发布者仍是 soul87，其余归 Hermes 官方
