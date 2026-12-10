@@ -553,6 +553,35 @@ bootstrap_python() {
         done
         [ -n "${py}" ] || log "应用中心无 ${pyver}.x，改用 uv 托管解释器"
     fi
+    # 预置档（cn）：包内 tools/python.tar.xz → 直接解到 pm 的工具目录
+    # （<data>/tools/python-<完整版本>-linux-x64）。这样一处解包两用：
+    #   · bootstrap 用它跑 uv/pm
+    #   · 后面的 seed_preset_tools 看到目录已在就跳过，不会再多解一份
+    # 实测 3.14.9 strip 版可建 venv、uv venv --python <路径> 正常。
+    if [ -z "${py}" ] && [ -f "${APP_DIR}/runtime/tools/python.tar.xz" ]; then
+        local pyfull entry pydir
+        pyfull="$(awk -F '"' '
+            /^[[:space:]]*("[^"]+"[[:space:]]*:[[:space:]]*)?\{/ { path[++depth] = $2; next }
+            /^[[:space:]]*\}[[:space:]]*,?[[:space:]]*$/ { delete path[depth--]; next }
+            path[2] == "packages" && path[3] == "python" && $2 == "version" && depth == 3 { print $4; exit }
+        ' "${lock}")"
+        [ -n "${pyfull}" ] || pyfull="${pyver}"
+        entry="python-${pyfull}-linux-x64"
+        pydir="${DATA_DIR}/tools/${entry}"
+        if [ ! -x "${pydir}/bin/python3" ]; then
+            log "解压包内预置 Python ${pyfull} → tools/${entry} …"
+            mkdir -p "${pydir}"
+            # 我们的 tools tarball 顶层是 ./python/… → 剥 2 层
+            nice -n 5 tar -xf "${APP_DIR}/runtime/tools/python.tar.xz" \
+                --use-compress-program='xz -d -T1' -C "${pydir}" --strip-components=2 \
+                || log "⚠ 预置 Python 解包失败（继续尝试其它来源）"
+            chmod +x "${pydir}/bin/"* 2>/dev/null || true
+        fi
+        if [ -x "${pydir}/bin/python3" ]; then
+            py="${pydir}/bin/python3"
+            log "✓ 使用包内预置 Python: ${py} ($("${py}" -V 2>&1))"
+        fi
+    fi
     if [ -n "${py}" ]; then
         :
     elif py="$(UV_SYSTEM_PYTHON=1 UV_NO_PROJECT=1 "${UV}" python find --managed-python "${pyver}" 2>>"${LOG}")"; then
@@ -589,6 +618,23 @@ bootstrap_python() {
 }
 
 # ── 4. pm install ────────────────────────────────────────────
+### 解包预置前端产物（webapp_dist.tar.xz）。预置档把 54MB/1200+ 文件的目录压成 16.7MB，
+### 装机解一次（1–2s）；cmd/main 的 resolve_webapp_dist 会优先用它。
+extract_webapp_dist() {
+    local _wd="${DATA_DIR}/webapp_dist" _t0
+    [ -f "${_wd}/index.html" ] && return 0
+    [ -f "${APP_DIR}/runtime/webapp_dist.tar.xz" ] || return 0
+    _t0=$(date +%s)
+    mkdir -p "${_wd}"
+    if nice -n 5 tar -xf "${APP_DIR}/runtime/webapp_dist.tar.xz" \
+         --use-compress-program='xz -d -T1' -C "${DATA_DIR}"; then
+        log "✓ 前端产物已解出（$(( $(date +%s) - _t0 ))s，$(ls "${_wd}/assets" 2>/dev/null | wc -l) 个资源）"
+        rm -f "${APP_DIR}/runtime/webapp_dist.tar.xz"   # 解完就删，省 16.7MB 磁盘
+    else
+        log "⚠ 前端产物解包失败：desktop 页面将回落到上游自建（需要联网）"
+    fi
+}
+
 ### 解包预置 wheelhouse（1-2s）。独立于 pm，可在工具预置/源码准备期间并行跑。
 extract_wheelhouse() {
     local _wh="${DATA_DIR}/wheelhouse"
@@ -1189,10 +1235,12 @@ if [ "${HERMES_FETCH_GIT:-0}" = "1" ]; then
 fi
 ### wheelhouse 解包（1-2s）与工具预置、git fetch 并行
 extract_wheelhouse & _wh_pid=$!
+extract_webapp_dist & _wd_pid=$!
 if ! wait "${_seed_pid}"; then
     die "工具预置失败（详见上方日志）"
 fi
 wait "${_wh_pid}" 2>/dev/null || true
+wait "${_wd_pid}" 2>/dev/null || true
 pm_install_traced
 if [ -n "${_git_pid}" ]; then
     wait "${_git_pid}" 2>/dev/null || true

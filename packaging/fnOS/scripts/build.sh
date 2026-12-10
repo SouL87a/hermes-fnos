@@ -78,7 +78,11 @@ case "${PRESET}" in
     cn|store|国内)                PRESET=""; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 \
                                     HERMES_PRESET_FFMPEG_TRIM=2 HERMES_PRESET_TOOLS="uv,python,ripgrep,node,npm,pnpm" \
                                     HERMES_PRESET_WHEELS=1
-                                  PRESET_XZ=1 ;;
+                                  PRESET_XZ=1
+                                  ### cn 档 node/python 全自带（tools 里预置）→ 不声明依赖应用，
+                                  ### 用户少装 nodejs_v26 + python314 两个 app（约 80MB 下载）。
+                                  ### ⚠ online 档必须保留：它不带 python，bootstrap 只能靠商店版。
+                                  export HERMES_NO_DEP_APPS=1 ;;
     *) echo "✗ 未知档位：${PRESET}；可用 online / wheel / src / src+ffmpeg / wheel+src / full"; exit 1 ;;
 esac
 if [ -n "${PRESET}" ]; then
@@ -642,6 +646,13 @@ if [ -f "${SRC}/apps/desktop/scripts/build-webapp.mjs" ]; then
     mkdir -p "${RT}/webapp_dist"
     cp -r "${SRC}/apps/desktop/dist-webapp/." "${RT}/webapp_dist/"
     echo "[build] webapp_dist ✓ ($(du -sh "${RT}/webapp_dist" | cut -f1), $(ls "${RT}/webapp_dist/assets" 2>/dev/null | wc -l) 个资源)"
+      # 档位 xz：前端产物摊开是 54MB / 1200+ 文件，gzip 后 20.8MB、xz 后 16.7MB
+      # （实测）。装机时解一次（1–2s）换 4MB 包体，值。
+      if [ "${PRESET_XZ:-0}" = "1" ]; then
+          tar -cf "${RT}/webapp_dist.tar.xz" --use-compress-program='xz -9e -T0' -C "${RT}" webapp_dist
+          rm -rf "${RT}/webapp_dist"
+          echo "[build] webapp_dist → webapp_dist.tar.xz $(du -h "${RT}/webapp_dist.tar.xz" | cut -f1)"
+      fi
 else
     echo "[build] 上游无 webapp（v0.22.6 前）→ 跳过 desktop bundle"
 fi
@@ -732,6 +743,9 @@ resolve_web_dist() {
 }
 resolve_webapp_dist() {
     local pkg="${APP_DIR}/runtime/webapp_dist"
+    # 预置档把前端产物打成 webapp_dist.tar.xz，安装时解到数据盘 ——
+    # 包内没有解开的目录时改用 <data>/webapp_dist（install-runtime 负责解）。
+    [ -f "${pkg}/index.html" ] || pkg="${DATA_DIR}/webapp_dist"
     local src="${SRC_DIR}/apps/desktop/dist-webapp"
     local ref="${SRC_DIR}/apps/desktop/package.json"
     if [ -f "${src}/index.html" ] && [ -d "${src}/assets" ] && [ -f "${ref}" ] &&
@@ -937,6 +951,12 @@ echo "[build] 写 manifest"
 sed -e "s/^version  *=.*/version               = ${VERSION}/" \
     -e "s/^platform  *=.*/platform              = ${MANIFEST_PLATFORM}/" \
     "${PKG_DIR}/manifest" > "${STAGE}/manifest"
+    # 预置档（node/python 自带）不声明依赖应用。online 档必须保留：它不带 python，
+    # bootstrap 只能复用商店的 python314。
+    if [ "${HERMES_NO_DEP_APPS:-0}" = "1" ]; then
+        sed -i '/^install_dep_apps[[:space:]]*=/d' "${STAGE}/manifest"
+        echo "[build] manifest：去掉 install_dep_apps（node/python 由包内预置提供）"
+    fi
 
 cp -r "${PKG_DIR}/cmd"    "${STAGE}/cmd"
 cp -r "${PKG_DIR}/config" "${STAGE}/config"

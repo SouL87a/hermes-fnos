@@ -287,6 +287,9 @@ resolve_web_dist() {
 
 resolve_webapp_dist() {
     local pkg="${APP_DIR}/runtime/webapp_dist"
+    # 预置档把前端产物打成 webapp_dist.tar.xz，安装时解到数据盘 ——
+    # 包内没有解开的目录时改用 <data>/webapp_dist（install-runtime 负责解）。
+    [ -f "${pkg}/index.html" ] || pkg="${DATA_DIR}/webapp_dist"
     local src="${SRC_DIR}/apps/desktop/dist-webapp"
     # 参照物用 apps/desktop/package.json（该目录里最稳定的源码文件）
     local ref="${SRC_DIR}/apps/desktop/package.json"
