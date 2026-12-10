@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 #
-# 校验单个 fpk 产物 —— 按档位（A=在线版 / B=预置版）分支断言
+# 校验单个 fpk 产物 —— 按档位断言（档位名 = 预置了什么）
 # ============================================================
 # 用法：
-#   bash packaging/fnOS/scripts/verify-fpk.sh <path/to/hermes-xxx.fpk> <A|B>
+#   bash packaging/fnOS/scripts/verify-fpk.sh <path/to/hermes-xxx.fpk> <档位>
+#   档位：online | wheel | src | src+ffmpeg | wheel+src | full
+#         （旧名 A/B/B2/B2+F 仍可用）
 #
 # 为什么单独成脚本：
 #   · CI 里原本把断言内联在 build.yml，两个档位硬绑在一起 —— 单独验证 B 时
@@ -11,8 +13,8 @@
 #   · 抽出来后本地也能对下载的 fpk 复验，不必重跑整个构建。
 #
 # 档位差异（这是本脚本存在的核心价值）：
-#   A 版：不预置运行时 → 体积 <110MB，且【不得】含 python.tar.gz / wheelhouse
-#   B 版：预置 Python + wheelhouse → 体积 <260MB，且【必须】含三者，
+#   online      ：不预置 → 体积 <110MB，且【不得】含 python.tar.gz / wheelhouse / src.tgz
+#   wheel       ：必须有 wheelhouse 且非空，
 #         其中 wheelhouse 里的 Pillow 必须是 13.0.0（browser-harness 声明
 #         pillow==12.3.0，靠 uv override 才能上 13；若 pip download 又按
 #         传递依赖解析，就会退回 12.x 或直接失败 —— 实机 2026-11-05 踩过）
@@ -28,13 +30,19 @@ PRESET="${2:-}"
 
 [ -n "${FPK}" ] || { echo "用法：$0 <fpk 路径> <A|B>"; exit 2; }
 [ -f "${FPK}" ] || { echo "✗ 文件不存在：${FPK}"; exit 1; }
+# 归一化到规范名，并拆出三个布尔：预置了依赖 / 源码 / ffmpeg
 case "${PRESET}" in
-    A|B) ;;
-    *) echo "✗ 档位必须是 A 或 B（收到：'${PRESET}'）"; exit 2 ;;
+    A|a|online)                  MODE="online";     W=0; S=0; F=0 ;;
+    B|b|wheel|wheelhouse|presetB) MODE="wheel";     W=1; S=0; F=0 ;;
+    B2|b2|src)                   MODE="src";        W=0; S=1; F=0 ;;
+    B2F|b2f|B2+F|b2+f|src+ffmpeg) MODE="src+ffmpeg"; W=0; S=1; F=1 ;;
+    wheel+src|b+src)             MODE="wheel+src";  W=1; S=1; F=0 ;;
+    full|all)                    MODE="full";       W=1; S=1; F=1 ;;
+    *) echo "✗ 档位必须是 online / wheel / src / src+ffmpeg / wheel+src / full（或旧名 A/B/B2/B2+F），收到：'${PRESET}'"; exit 2 ;;
 esac
 
 SIZE=$(stat -c%s "${FPK}")
-echo "── 档位 ${PRESET}：${FPK} ($(du -h "${FPK}" | cut -f1)) ──"
+echo "── 档位 ${MODE}：${FPK} ($(du -h "${FPK}" | cut -f1)) ──"
 LIST="$(tar -tzf "${FPK}")"
 
 ### 断言收集器：失败不立即退出，先记下来继续跑完，最后统一汇总。
@@ -162,7 +170,7 @@ else
 fi
 
 # ── 档位专属断言 ──────────────────────────────────────────
-if [ "${PRESET}" = "A" ]; then
+if [ "${MODE}" = "online" ]; then
     # 在线版不预置运行时；但含两个预构建前端：
     #   web_dist（dashboard，~10MB）+ webapp_dist（desktop，~37MB）
     # 故上限放到 110MB。超过说明又把 python/wheelhouse 打包进来了。
@@ -195,52 +203,77 @@ else
     if [ "${SIZE}" -gt "${_max}" ]; then
         fail "档位B 体积 $(du -h "${FPK}" | cut -f1) 超过按预置项累加的上限 $((_max/1048576))MB —— 预置异常膨胀"
     fi
-    # requirements.lock 与 wheelhouse 是 B 档的本体（离网 pip install 用）。
-    # CPython 压缩包【不再强制】：build.sh 默认跳过，由应用中心 install_dep_apps
+    # CPython 压缩包【不强制】：build.sh 默认跳过，由应用中心 install_dep_apps
     # =python314 提供；只有 HERMES_PRESET_PYTHON=1 的离网兜底包才塞 python.tar.gz。
-    # 2026-12-09 v1.0.0 适配时实测：build.sh 明确打印"跳过 CPython 预置"，
-    # 而这里硬断言必须有，导致 B 档永久校验失败。
-    grep -qx -- 'runtime/requirements.lock' <<<"${A}" || fail "档位B 缺少 runtime/requirements.lock"
     if grep -qx -- 'runtime/python.tar.gz' <<<"${A}"; then
-        ok "档位B：包含离网兜底 CPython（HERMES_PRESET_PYTHON=1）"
+        ok "档位 ${MODE}：包含离网兜底 CPython（HERMES_PRESET_PYTHON=1）"
     else
-        ok "档位B：CPython 由应用中心 python314 提供（未预置，符合默认策略）"
+        ok "档位 ${MODE}：CPython 由应用中心 python314 提供（未预置，符合默认策略）"
     fi
-    if ! grep -q '^runtime/wheelhouse/' <<<"${A}"; then
-        fail "档位B 缺少 runtime/wheelhouse/"
-    fi
-    # 空目录同样算失败：pip 用错 Python 版本时会把 requirements.lock 的
-    # `python_full_version >= 3.14` 标记全判为不适用，一个 wheel 都不下、
-    # 却 exit 0（2026-12-10 本机：wheelhouse 0 个、包体静默退回 25MB）。
-    if ! grep -qE '^runtime/wheelhouse/.+\.whl$' <<<"${A}"; then
-        fail "档位B 的 wheelhouse 为空（pip 解释器版本不匹配？）"
-    fi
-    ok "档位B：wheelhouse $(grep -cE '^runtime/wheelhouse/.+\.whl$' <<<"${A}") 个 wheel"
 
-    # 真正解出 wheelhouse 看内容 —— 这是 Pillow 冲突修复的回归守卫。
-    if tar -xzf "${X}/app.tgz" -C "${X}" runtime/wheelhouse runtime/requirements.lock 2>/dev/null; then
-        WH="${X}/runtime/wheelhouse"
-        NW=$(ls "${WH}" 2>/dev/null | wc -l)
-        if [ "${NW}" -eq 0 ]; then
-            fail "wheelhouse 为空"
-        else
-            # Pillow 必须是 13.0.0：browser-harness 0.1.13 元数据精确 pin 12.3.0，
-            # 能共存全靠 uv override。若 pip 又按传递依赖解析 → 冲突或退回 12.x。
-            if ls "${WH}" | grep -qiE '^pillow-12\.'; then
-                fail "wheelhouse 含 Pillow 12.x —— override 失效（应只有 13.0.0）"
-            fi
-            ls "${WH}" | grep -qiE '^pillow-13\.0\.0-' \
-                || fail "wheelhouse 缺 Pillow 13.0.0"
-            # 抽样：关键 wheel 不得缺失（漏了会在装机期才炸）
-            for pat in 'browser_harness' 'cbor2' 'websockets'; do
-                ls "${WH}" | grep -qi "^${pat}-" || fail "wheelhouse 缺 ${pat}"
-            done
-            ok "Pillow 13.0.0 已入 wheelhouse（override 生效，未退回 12.x）"
-            ok "档位B：wheelhouse ${NW} 个 wheel，$(du -sh "${WH}" | cut -f1)"
+    # ── ① 依赖 wheelhouse（只有 wheel / wheel+src / full 要求）──
+    if [ "${W}" = "1" ]; then
+        grep -qx -- 'runtime/requirements.lock' <<<"${A}" \
+            || fail "档位 ${MODE} 缺少 runtime/requirements.lock"
+        if ! grep -q '^runtime/wheelhouse/' <<<"${A}"; then
+            fail "档位 ${MODE} 缺少 runtime/wheelhouse/"
         fi
-    else
-        fail "解包 wheelhouse 失败"
+        # 空目录同样算失败：pip 用错 Python 版本时会把 requirements.lock 的
+        # `python_full_version >= 3.14` 标记全判为不适用，一个 wheel 都不下、
+        # 却 exit 0（2026-12-10 本机：wheelhouse 0 个、包体静默退回 25MB）。
+        if ! grep -qE '^runtime/wheelhouse/.+\.whl$' <<<"${A}"; then
+            fail "档位 ${MODE} 的 wheelhouse 为空（pip 解释器版本不匹配？）"
+        fi
+        ok "档位 ${MODE}：wheelhouse $(grep -cE '^runtime/wheelhouse/.+\.whl$' <<<"${A}") 个 wheel"
+
+        # 真正解出 wheelhouse 看内容 —— Pillow 冲突修复的回归守卫。
+        if tar -xzf "${X}/app.tgz" -C "${X}" runtime/wheelhouse runtime/requirements.lock 2>/dev/null; then
+            WH="${X}/runtime/wheelhouse"
+            ### ⚠ 先把目录列表抓进变量，再一律用 here-string 断言。
+            ### `ls "$WH" | grep -q ...` 在 grep 命中后提前退出 → ls 收到 SIGPIPE →
+            ### pipefail 把整条管道判为失败 → 断言随机误报「缺 cbor2 / 缺 Pillow」
+            ### （2026-12-10 实测：连跑 3 次，run2 报缺 cbor2、run1/run3 通过）。
+            WHLIST="$(ls "${WH}" 2>/dev/null || true)"
+            NW=$(printf '%s' "${WHLIST}" | grep -c . || true)
+            if [ "${NW}" -eq 0 ]; then
+                fail "wheelhouse 为空"
+            else
+                # Pillow 必须是 13.0.0：browser-harness 0.1.13 元数据精确 pin 12.3.0，
+                # 能共存全靠 uv override。若 pip 按传递依赖解析 → 冲突或退回 12.x。
+                if grep -qiE '^pillow-12\.' <<<"${WHLIST}"; then
+                    fail "wheelhouse 含 Pillow 12.x —— override 失效（应只有 13.0.0）"
+                fi
+                grep -qiE '^pillow-13\.0\.0-' <<<"${WHLIST}" \
+                    || fail "wheelhouse 缺 Pillow 13.0.0"
+                for pat in 'browser_harness' 'cbor2' 'websockets'; do
+                    grep -qi "^${pat}-" <<<"${WHLIST}" || fail "wheelhouse 缺 ${pat}"
+                done
+                ok "Pillow 13.0.0 已入 wheelhouse（override 生效，未退回 12.x）"
+                ok "档位 ${MODE}：wheelhouse ${NW} 个 wheel，$(du -sh "${WH}" | cut -f1)"
+            fi
+        else
+            fail "解包 wheelhouse 失败"
+        fi
     fi
+
+    # ── ② 源码预置（src / src+ffmpeg / wheel+src / full）──
+    if [ "${S}" = "1" ]; then
+        if grep -qx -- 'runtime/src.tgz' <<<"${A}"; then
+            ok "档位 ${MODE}：含 runtime/src.tgz（装机不 clone，不碰 GitHub）"
+        else
+            fail "档位 ${MODE} 缺少 runtime/src.tgz（该档位声明要预置源码）"
+        fi
+    fi
+
+    # ── ③ ffmpeg 预置（src+ffmpeg / full）──
+    if [ "${F}" = "1" ]; then
+        if grep -q '^runtime/tools/ffmpeg' <<<"${A}"; then
+            ok "档位 ${MODE}：含 ffmpeg 工具包"
+        else
+            fail "档位 ${MODE} 缺少 runtime/tools/ffmpeg.tar.xz（该档位声明要预置 ffmpeg）"
+        fi
+    fi
+
 fi
 
 finish

@@ -10,6 +10,31 @@
 
 ---
 
+
+## 打包档位（--preset）
+
+档位名 = 包里预置了哪几块，安装期就少下哪几块。三块预置各自省掉一段不同的耗时：
+
+| 名称 | 预置 | 体积(实测 v1.0.0) | 安装期省掉 | 旧名 |
+|---|---|---|---|---|
+| `online` | 无 | 25 MB | — | A / online |
+| `wheel` | ① Python 依赖 wheelhouse（114 个 wheel） | 111 MB | 不碰 PyPI（约 900 MB → 60 MB） | presetB / B |
+| `src` | ② 源码（`runtime/src.tgz`，35 MB） | 55 MB | 不 clone GitHub（唯一必须翻墙的一步） | B2 |
+| `src+ffmpeg` | ②③ ffmpeg 工具包（121 MB） | 176 MB | 不 clone、不下 ffmpeg | B2+F |
+| `wheel+src` | ①② | 145 MB | 两段都省，装得最快 | — |
+| `full` | ①②③ | 262 MB | 全预置 | — |
+
+用法：`bash packaging/fnOS/scripts/build.sh --preset full`；CI 里 `workflow_dispatch` 的
+`preset` 输入接受同名值，留空 = 出 `online` + `wheel` 两档。
+
+两个坑（都已加闸门）：
+
+1. **wheelhouse 静默为空**：`requirements.lock` 每行都带 `python_full_version >= '3.14'`
+   标记，用 3.11/3.12 的 pip 下载会把所有依赖判为"不适用"，一个 wheel 都不下却 exit 0，
+   包体静默退回 25 MB。构建脚本现在要求 pip 解释器 ≥3.14（或 `HERMES_PIP_PY` 指定），
+   且 wheelhouse 为 0 个时直接失败。
+2. **体积闸门不能写死**：`verify-fpk.sh` 原先固定 260 MB 上限，加了 src/ffmpeg 后
+   `full`（262 MB）会被误判为异常膨胀。现改为按实际预置项累加。
 ## 1. 结论
 
 **能做，但它和 ZCode 不是一个量级的工作 —— ZCode 是"打包"，Hermes 是"移植"。**

@@ -274,12 +274,12 @@ jobs:
           [ -n "$PRESETS" ] || { echo "✗ 未解析出构建档位"; exit 1; }
           for P in $PRESETS; do
             case "$P" in
-              A) FPK="$(ls packaging/fnOS/dist/hermes-desktop-*online.fpk 2>/dev/null | awk 'NR==1')" ;;
-              B) FPK="$(ls packaging/fnOS/dist/hermes-desktop-*preset.fpk 2>/dev/null | awk 'NR==1')" ;;
+              A) FPK="$(ls packaging/fnOS/dist/hermes-desktop-*online.fpk 2>/dev/null | awk 'NR==1')"; V="online" ;;
+              B) FPK="$(ls packaging/fnOS/dist/hermes-desktop-*preset.fpk 2>/dev/null | awk 'NR==1')"; V="${{ steps.presets.outputs.preset_name }}" ;;
             esac
             [ -n "$FPK" ] && [ -f "$FPK" ] || { echo "✗ 档位 $P 缺少产物"; exit 1; }
             echo "=== 校验档位 $P: $FPK ($(du -h "$FPK" | cut -f1)) ==="
-            bash packaging/fnOS/scripts/verify-fpk.sh "$FPK" "$P" \
+            bash packaging/fnOS/scripts/verify-fpk.sh "$FPK" "$V" \
               || { echo "✗ 档位 $P 校验失败"; exit 1; }
           done
 
