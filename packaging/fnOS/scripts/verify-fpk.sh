@@ -272,7 +272,7 @@ else
     # pm install 第一步发布 lock 里全部工具；不预置就要联网下 ~272MB（含 ffmpeg）。
     if [ "${T}" = "2" ]; then
         # cn 档只预置「国内网络不友好」的 GitHub 系工具 + ffmpeg；PyPI/node/npm/pnpm 不预置
-        for tf in uv.tar.xz python.tar.xz ripgrep.tar.gz node.tar.xz pnpm.tar.xz; do
+        for tf in uv.tar.xz python.tar.xz ripgrep.tar.gz node.tar.xz; do
             if grep -qx -- "runtime/tools/${tf}" <<<"${A}"; then
                 ok "档位 ${MODE}：含 GitHub 系工具 runtime/tools/${tf}"
             else

@@ -76,7 +76,7 @@ case "${PRESET}" in
     full|all)                     PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 ;;
     offline|离网)                 PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 HERMES_PRESET_TOOLS=1 ;;
     cn|store|国内)                PRESET=""; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 \
-                                    HERMES_PRESET_FFMPEG_TRIM=2 HERMES_PRESET_TOOLS="uv,python,ripgrep,node,pnpm"
+                                    HERMES_PRESET_FFMPEG_TRIM=2 HERMES_PRESET_TOOLS="uv,python,ripgrep,node"
                                   PRESET_XZ=1 ;;
     *) echo "✗ 未知档位：${PRESET}；可用 online / wheel / src / src+ffmpeg / wheel+src / full"; exit 1 ;;
 esac

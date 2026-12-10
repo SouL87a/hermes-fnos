@@ -994,7 +994,12 @@ trim_install_footprint() {
             rm -rf "${ff:?}/${t}" 2>/dev/null && freed=$((freed + ${sz:-0}))
         done
         if [ "${freed}" -gt 0 ]; then
-            log "✂ ffmpeg 裁剪：释放 ${freed} MB（保留 ffmpeg + ffprobe）"
+            # 预置档（cn）就只有 bin/ffmpeg，没有 ffprobe；措辞按实际存在的东西说
+    if [ -n "${ff:-}" ] && [ -x "${ff}/bin/ffprobe" ]; then
+        log "✂ ffmpeg 裁剪：释放 ${freed} MB（保留 ffmpeg + ffprobe）"
+    else
+        log "✂ ffmpeg 裁剪：释放 ${freed} MB（预置档只有 ffmpeg，无 ffprobe）"
+    fi
             # ⚠ pm 的 facts 记录的是「目录内容树哈希」（pm/store.py:tree_digest），
             #   删文件后哈希不再匹配 → 下次启动判定损坏 → 重下 120MB。
             #   裁剪后必须用 pm 自己的算法重算并回写 digest。
