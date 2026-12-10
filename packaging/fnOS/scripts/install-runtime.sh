@@ -832,77 +832,116 @@ archive_stale_envs() {
 }
 archive_stale_envs
 
-### 档位 F：包内自带 ffmpeg 工具包（lock 里 linux 的 tar.xz，120.7 MB）→
+### 档位预置工具：包内自带工具闭包的原始 tarball（lock 里 linux-x64 的产物）→
 ### 直接解到 <data>/tools/ 并按 pm 的 facts 结构登记，pm 就不再下载。
-### ⚠ 必须写全 facts（artifacts/digest/entry/env.PATH/owners/target/version）：
-###   少了 env.PATH，ffmpeg 不会进 PATH，语音链路会静默降级；
+### ⚠ 必须写全 facts（artifacts/digest/entry/env/owners/target/version）：
+###   少了 env.PATH，工具不会进 PATH（ffmpeg 不进 PATH 会让语音链路静默降级）；
 ###   少了 digest/artifacts，pm 判定「未安装」→ 仍然重下，白搭。
+### 覆盖范围（各包体积为实测）：uv 16MB、node 32.5、npm 2.9、pnpm 24.9、
+###   python 72.7、ripgrep 2.2、ffmpeg 120.7 —— 合计约 272MB，
+###   是 full 档之外唯一还会联网的部分。
 seed_preset_tools() {
-    local tarball="${APP_DIR}/runtime/tools/ffmpeg.tar.xz"
-    [ -f "${tarball}" ] || return 0
-    [ -n "${BOOT_PY:-}" ] || { log "⚠ 无 bootstrap python，跳过 ffmpeg 预置"; return 0; }
+    [ -n "${BOOT_PY:-}" ] || { log "⚠ 无 bootstrap python，跳过工具预置"; return 0; }
+    local specs=(
+        "uv|uv.tar.xz|none"
+        "node|node.tar.xz|bin"
+        "npm|npm.tgz|bin"
+        "pnpm|pnpm.tgz|root"
+        "python|python.tar.xz|bin"
+        "ripgrep|ripgrep.tar.gz|root"
+        "ffmpeg|ffmpeg.tar.xz|bin"
+    )
+    local spec name fname envkind tarball ver entry tmp inner
+    local seeded=()
+    for spec in "${specs[@]}"; do
+        IFS='|' read -r name fname envkind <<<"${spec}"
+        tarball="${APP_DIR}/runtime/tools/${fname}"
+        [ -f "${tarball}" ] || continue          # 没预置 → 回落到联网下载
 
-    local ver
-    ver="$(env PYTHONPATH="${SRC}" "${BOOT_PY}" -c \
-        "import json;print(json.load(open('${SRC}/pm/lock.json'))['packages']['ffmpeg']['version'])" 2>/dev/null)"
-    [ -n "${ver}" ] || { log "⚠ 读不到 ffmpeg 版本，跳过预置"; return 0; }
-    local entry="ffmpeg-${ver}-linux-x64"
+        ver="$(env PYTHONPATH="${SRC}" "${BOOT_PY}" -c \
+            "import json;print(json.load(open('${SRC}/pm/lock.json'))['packages']['${name}']['version'])" 2>/dev/null)"
+        [ -n "${ver}" ] || { log "⚠ 读不到 ${name} 版本，跳过预置"; continue; }
+        entry="${name}-${ver}-linux-x64"
 
-    if [ -x "${DATA_DIR}/tools/${entry}/bin/ffmpeg" ]; then
-        log "✓ ffmpeg 已在 ${entry}，跳过预置"
-        return 0
-    fi
+        if [ -x "${DATA_DIR}/tools/${entry}/bin/${name}" ] || [ -d "${DATA_DIR}/tools/${entry}" ]; then
+            log "✓ ${name} 已在 ${entry}，跳过预置"
+            seeded+=("${name}")
+            continue
+        fi
 
-    local tmp; tmp="$(mktemp -d)"
-    if ! tar -xJf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1; then
-        log "⚠ 预置 ffmpeg 解包失败（继续走联网下载）"
+        tmp="$(mktemp -d)"
+        case "${tarball}" in
+            *.tar.xz) tar -xJf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1 || { log "⚠ ${name} 解包失败（回落联网）"; rm -rf "${tmp}"; continue; } ;;
+            *)        tar -xzf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1 || { log "⚠ ${name} 解包失败（回落联网）"; rm -rf "${tmp}"; continue; } ;;
+        esac
+        inner="$(find "${tmp}" -mindepth 1 -maxdepth 1 -type d | head -1)"
+        mkdir -p "${DATA_DIR}/tools"
+        rm -rf "${DATA_DIR}/tools/${entry:?}"
+        mkdir -p "${DATA_DIR}/tools/${entry}"
+        # 统一把「唯一顶层目录的内容」铺进 entry（uv 的 uv-x86_64-…、node 的
+        # node-vX-linux-x64、npm/pnpm 的 package、python 的 python/ 都是这种形态）
+        if [ -n "${inner}" ]; then
+            mv "${inner}"/* "${DATA_DIR}/tools/${entry}/" 2>/dev/null || true
+            mv "${inner}"/.[!.]* "${DATA_DIR}/tools/${entry}/" 2>/dev/null || true
+        else
+            mv "${tmp}"/* "${DATA_DIR}/tools/${entry}/" 2>/dev/null || true
+        fi
         rm -rf "${tmp}"
-        return 0
-    fi
-    local inner; inner="$(find "${tmp}" -mindepth 1 -maxdepth 1 -type d | head -1)"
-    [ -n "${inner}" ] || { log "⚠ 预置 ffmpeg 结构异常（继续走联网下载）"; rm -rf "${tmp}"; return 0; }
-
-    mkdir -p "${DATA_DIR}/tools"
-    rm -rf "${DATA_DIR}/tools/${entry:?}"
-    if ! mv "${inner}" "${DATA_DIR}/tools/${entry}"; then
-        log "⚠ 预置 ffmpeg 落盘失败（继续走联网下载）"
-        rm -rf "${tmp}"
-        return 0
-    fi
-    rm -rf "${tmp}"
-    chmod +x "${DATA_DIR}/tools/${entry}/bin/ffmpeg" 2>/dev/null || true
+        chmod +x "${DATA_DIR}/tools/${entry}/bin/"* 2>/dev/null || true
+        chmod +x "${DATA_DIR}/tools/${entry}/${name}" 2>/dev/null || true
+        seeded+=("${name}")
+        log "✓ ${name} ${ver} → tools/${entry}"
+    done
+    [ "${#seeded[@]}" -gt 0 ] || { log "无预置工具（全部走联网下载）"; return 0; }
 
     local sha key
-    sha="$(sha256sum "${tarball}" | cut -d' ' -f1)"
     key="$(env PYTHONPATH="${SRC}" "${BOOT_PY}" -c \
         "import hashlib;print(hashlib.sha256('${SRC}'.encode()).hexdigest()[:16])" 2>/dev/null)"
 
     if env PYTHONPATH="${SRC}" "${BOOT_PY}" - \
-         "${DATA_DIR}/tools/facts.json" "${entry}" "${ver}" "${sha}" "${key}" >> "${LOG}" 2>&1 <<'PY'
+         "${DATA_DIR}/tools/facts.json" "${key}" "${APP_DIR}/runtime/tools" "${SRC}/pm/lock.json" "${seeded[@]}" >> "${LOG}" 2>&1 <<'PY'
 import json, os, sys
 from pathlib import Path
 from pm.store import tree_digest
-facts_path, entry, ver, sha, key = sys.argv[1:6]
+facts_path, key, tdir, lock_path = sys.argv[1:5]
+names = sys.argv[5:]
 tools = os.path.dirname(facts_path)
 p = Path(facts_path)
 d = json.load(open(p, encoding="utf-8")) if p.is_file() else {"schema": 1}
 pkgs = d.setdefault("packages", {})
-pkgs["ffmpeg"] = {
-    "artifacts": [sha],
-    "digest": tree_digest(Path(tools) / entry),
-    "entry": entry,
-    "env": {"PATH": ["{{store}}/" + entry + "/bin"]},
-    "owners": [key] if key else [],
-    "target": "linux-x64",
-    "version": ver,
-}
+lock = json.load(open(lock_path, encoding="utf-8"))["packages"]
+# 与 build.sh 的包内文件名一一对应
+fname = {"uv": "uv.tar.xz", "node": "node.tar.xz", "npm": "npm.tgz",
+         "pnpm": "pnpm.tgz", "python": "python.tar.xz",
+         "ripgrep": "ripgrep.tar.gz", "ffmpeg": "ffmpeg.tar.xz"}
+envkind = {"uv": "none", "node": "bin", "npm": "bin", "pnpm": "root",
+           "python": "bin", "ripgrep": "root", "ffmpeg": "bin"}
+for name in names:
+    ver = lock[name]["version"]
+    entry = f"{name}-{ver}-linux-x64"
+    if not (Path(tools) / entry).is_dir():
+        print("跳过（目录不存在）:", entry); continue
+    a = lock[name]["artifacts"].get("linux-x64") or lock[name]["artifacts"].get("any")
+    if isinstance(a, list):
+        a = a[0]
+    kind = envkind[name]
+    env = {} if kind == "none" else {"PATH": ["{{store}}/" + entry + ("" if kind == "root" else "/bin")]}
+    pkgs[name] = {
+        "artifacts": [a["sha256"]],
+        "digest": tree_digest(Path(tools) / entry),
+        "entry": entry,
+        "env": env,
+        "owners": [key] if key else [],
+        "target": "linux-x64",
+        "version": ver,
+    }
+    print("facts 已登记", name, "→", entry)
 json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-print("facts 已登记 ffmpeg:", entry)
 PY
     then
-        log "✓ ffmpeg 预置完成（facts 已登记，pm 不会重下）"
+        log "✓ 工具预置完成（facts 已登记，pm 不会再下载）：${seeded[*]}"
     else
-        log "⚠ ffmpeg 预置写 facts 失败：pm 会重下一次（不致命）"
+        log "⚠ 工具预置写 facts 失败：pm 会重下一次（不致命）"
     fi
 }
 

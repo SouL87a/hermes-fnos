@@ -32,12 +32,14 @@ PRESET="${2:-}"
 [ -f "${FPK}" ] || { echo "✗ 文件不存在：${FPK}"; exit 1; }
 # 归一化到规范名，并拆出三个布尔：预置了依赖 / 源码 / ffmpeg
 case "${PRESET}" in
-    A|a|online)                  MODE="online";     W=0; S=0; F=0 ;;
-    B|b|wheel|wheelhouse|presetB) MODE="wheel";     W=1; S=0; F=0 ;;
-    B2|b2|src)                   MODE="src";        W=0; S=1; F=0 ;;
-    B2F|b2f|B2+F|b2+f|src+ffmpeg) MODE="src+ffmpeg"; W=0; S=1; F=1 ;;
-    wheel+src|b+src)             MODE="wheel+src";  W=1; S=1; F=0 ;;
-    full|all)                    MODE="full";       W=1; S=1; F=1 ;;
+    A|a|online)                  MODE="online";     W=0; S=0; F=0; T=0 ;;
+    B|b|wheel|wheelhouse|presetB) MODE="wheel";     W=1; S=0; F=0; T=0 ;;
+    B2|b2|src)                   MODE="src";        W=0; S=1; F=0; T=0 ;;
+    B2F|b2f|B2+F|b2+f|src+ffmpeg) MODE="src+ffmpeg"; W=0; S=1; F=1; T=0 ;;
+    wheel+src|b+src)             MODE="wheel+src";  W=1; S=1; F=0; T=0 ;;
+    full|all)                    MODE="full";       W=1; S=1; F=1; T=0 ;;
+    offline|离网)                 MODE="offline";    W=1; S=1; F=1; T=1 ;;
+    cn|store|国内)                MODE="cn";         W=0; S=1; F=1; T=2 ;;
     *) echo "✗ 档位必须是 online / wheel / src / src+ffmpeg / wheel+src / full（或旧名 A/B/B2/B2+F），收到：'${PRESET}'"; exit 2 ;;
 esac
 
@@ -200,6 +202,7 @@ else
     grep -qx -- 'runtime/src.tgz'   <<<"${A}" && _max=$(( _max + 45*1024*1024 ))
     grep -q  '^runtime/tools/ffmpeg'<<<"${A}" && _max=$(( _max + 135*1024*1024 ))
     grep -qx -- 'runtime/python.tar.gz' <<<"${A}" && _max=$(( _max + 80*1024*1024 ))
+    grep -qx -- 'runtime/tools/uv.tar.xz' <<<"${A}" && _max=$(( _max + 160*1024*1024 ))
     if [ "${SIZE}" -gt "${_max}" ]; then
         fail "档位B 体积 $(du -h "${FPK}" | cut -f1) 超过按预置项累加的上限 $((_max/1048576))MB —— 预置异常膨胀"
     fi
@@ -265,7 +268,34 @@ else
         fi
     fi
 
-    # ── ③ ffmpeg 预置（src+ffmpeg / full）──
+    # ── ④ 工具闭包预置（offline）──
+    # pm install 第一步发布 lock 里全部工具；不预置就要联网下 ~272MB（含 ffmpeg）。
+    if [ "${T}" = "2" ]; then
+        # cn 档只预置「国内网络不友好」的 GitHub 系工具 + ffmpeg；PyPI/node/npm/pnpm 不预置
+        for tf in uv.tar.xz python.tar.xz ripgrep.tar.gz; do
+            if grep -qx -- "runtime/tools/${tf}" <<<"${A}"; then
+                ok "档位 ${MODE}：含 GitHub 系工具 runtime/tools/${tf}"
+            else
+                fail "档位 ${MODE} 缺少 runtime/tools/${tf}（该档位声明要预置它）"
+            fi
+        done
+        for tf in wheelhouse; do
+            if grep -q '^runtime/wheelhouse/' <<<"${A}"; then
+                ok "档位 ${MODE}：额外带 wheelhouse（可选，不影响）"
+            fi
+        done
+    fi
+    if [ "${T}" = "1" ]; then
+        for tf in uv.tar.xz node.tar.xz npm.tgz pnpm.tgz python.tar.xz ripgrep.tar.gz; do
+            if grep -qx -- "runtime/tools/${tf}" <<<"${A}"; then
+                ok "档位 ${MODE}：含工具闭包 runtime/tools/${tf}"
+            else
+                fail "档位 ${MODE} 缺少 runtime/tools/${tf}（该档位声明要预置工具闭包）"
+            fi
+        done
+    fi
+
+    # ── ③ ffmpeg 预置（src+ffmpeg / full / offline）──
     if [ "${F}" = "1" ]; then
         if grep -q '^runtime/tools/ffmpeg' <<<"${A}"; then
             ok "档位 ${MODE}：含 ffmpeg 工具包"

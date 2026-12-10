@@ -24,6 +24,10 @@
 #   src+ffmpeg  ②③            176MB
 #   wheel+src   ①②            145MB     装得最快（旧称「B2 合并档」）
 #   full        ①②③          266MB     最快且含 ffmpeg
+#   offline     ①②③+工具闭包  410MB     装的时候几乎不联网（工具也不下载）
+#   cn          ② + GitHub 系工具 + 裁剪版 ffmpeg   ~200MB
+#               只预置「国内网络不友好」的：源码、uv、python、ripgrep、ffmpeg；
+#               PyPI 依赖 / node / npm / pnpm 实测下载快，不预置（装时下 ~145MB）
 #   旧名兼容：B = wheel、B2 = src、B2+F = src+ffmpeg。
 #
 # 前置：bash、curl、tar、python3（>=3.10，仅构建脚本自用）；前端构建需 node/npm。
@@ -70,6 +74,9 @@ case "${PRESET}" in
     B2F|b2f|B2+F|b2+f|src+ffmpeg) PRESET=""; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 ;;
     wheel+src|b+src)              PRESET="B"; export HERMES_PRESET_SRC=1 ;;
     full|all)                     PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 ;;
+    offline|离网)                 PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 HERMES_PRESET_TOOLS=1 ;;
+    cn|store|国内)                PRESET=""; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 \
+                                    HERMES_PRESET_FFMPEG_TRIM=1 HERMES_PRESET_TOOLS="uv,python,ripgrep" ;;
     *) echo "✗ 未知档位：${PRESET}；可用 online / wheel / src / src+ffmpeg / wheel+src / full"; exit 1 ;;
 esac
 if [ -n "${PRESET}" ]; then
@@ -934,6 +941,108 @@ if [ "${HERMES_PRESET_FFMPEG:-0}" = "1" ]; then
     _got="$(sha256sum "${_out}" | cut -d' ' -f1)"
     [ "${_got}" = "${_sha}" ] || { echo "[build] ✗ ffmpeg sha256 不符"; echo "  期望 ${_sha}"; echo "  实际 ${_got}"; exit 1; }
     echo "[build] ✓ ffmpeg 预置 $(du -h "${_out}" | cut -f1)，sha256 ${_got:0:16}…"
+    # 构建期裁剪：装机脚本本来就会删 ffplay / doc / man（实测释放 162MB 落盘），
+    # 但那是在装完之后。提前在包里裁掉，包体直接从 121MB 降到 ~80MB，
+    # 装机也少解 147MB 的 ffplay。facts 的 artifacts sha 仍用 lock 原值（溯源用），
+    # digest 按实际落盘树计算，不影响 pm 的判定。
+    if [ "${HERMES_PRESET_FFMPEG_TRIM:-0}" = "1" ]; then
+        echo "[build]   裁剪 ffmpeg（去 ffplay/doc/man）…"
+        _T="$(mktemp -d)"
+        tar -xJf "${_out}" -C "${_T}"
+        _D="$(find "${_T}" -mindepth 1 -maxdepth 1 -type d | head -1)"
+        [ -n "${_D}" ] || { echo "✗ ffmpeg 结构异常"; exit 1; }
+        rm -f "${_D}/bin/ffplay"
+        rm -rf "${_D}/doc" "${_D}/man" "${_D}/share/man" "${_D}/share/doc" 2>/dev/null || true
+        _before="$(du -h "${_out}" | cut -f1)"
+        mv "${_out}" "${_out}.full"
+        ( cd "${_T}" && tar -cJf "${_out}" . )
+        rm -rf "${_T}" "${_out}.full"
+        echo "[build]   ✓ ffmpeg 裁剪：${_before} → $(du -h "${_out}" | cut -f1)"
+    fi
+fi
+
+# ── 7.4b 预置工具闭包（HERMES_PRESET_TOOLS=1 / --preset offline）──────
+# pm install 的第一步会把 lock 里声明的全部工具发布到 <data>/tools：
+#   uv 16MB + node 32.5MB + npm 2.9MB + pnpm 24.9MB + python 72.7MB + ripgrep 2.2MB
+# 合计约 151 MB，且【每次安装都重下】——即便预置了依赖与源码，这是唯一
+# 剩下的联网大头（无代理/弱网时 151MB 就是 7 分钟以上）。
+# 做法与 ffmpeg 预置相同：把 lock 里的 linux-x64 产物放进包，装机时解到
+# <data>/tools 并按 pm 的 facts 结构登记，pm 判定「已存在」就不再下载。
+if [ "${HERMES_PRESET_TOOLS:-0}" != "0" ]; then   # 1 = 全部；也可传逗号子集
+    case "${HERMES_PRESET_TOOLS}" in
+        1|all) _WANT="uv,node,npm,pnpm,python,ripgrep" ;;
+        *)     _WANT="${HERMES_PRESET_TOOLS}" ;;
+    esac
+    echo "[build] 预置工具闭包 → runtime/tools/（${_WANT}）"
+    mkdir -p "${RT}/tools"
+    _L="${SRC}/pm/lock.json"
+    [ -f "${_L}" ] || { echo "✗ 找不到 ${_L}"; exit 1; }
+    "${STAMP_PY}" - "${_L}" "${RT}/tools/.preset-tools.list" "${_WANT}" <<'PY'
+import json, sys
+lock, out, sel = sys.argv[1:4]
+pk = json.load(open(lock, encoding="utf-8"))["packages"]
+# name -> 包内文件名（与 install-runtime.sh 的 TOOL_SPECS 一一对应）
+want = {"uv": "uv.tar.gz", "node": "node.tar.xz", "npm": "npm.tgz",
+        "pnpm": "pnpm.tgz", "python": "python.tar.gz", "ripgrep": "ripgrep.tar.gz"}
+picked = [s.strip() for s in sel.split(",") if s.strip()]
+want = {k: v for k, v in want.items() if k in picked}
+lines = []
+for name, fname in want.items():
+    p = pk[name]
+    a = p["artifacts"].get("linux-x64") or p["artifacts"].get("any")
+    if isinstance(a, list):
+        a = a[0]
+    lines.append("|".join([name, p["version"], a["url"], a["sha256"], fname]))
+open(out, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+print("[build]   待下载工具：", ", ".join(want))
+PY
+    ### 原始产物缓存在 PKG_DIR/.cache/tools（按 sha256 校验），重复构建不必再下；
+    ### 包内只留【重压缩后】的 uv.tar.xz / python.tar.xz（比上游 .tar.gz 小 ~20MB）。
+    _CACHE="${PKG_DIR}/.cache/tools"
+    mkdir -p "${_CACHE}"
+    while IFS='|' read -r _n _v _url _sha _fname; do
+        [ -n "${_n}" ] || continue
+        _src="${_CACHE}/${_fname}"
+        if [ -f "${_src}" ] && [ "$(sha256sum "${_src}" | cut -d' ' -f1)" = "${_sha}" ]; then
+            echo "[build]   ${_n} 已在缓存，跳过下载"
+        else
+            echo "[build]   下载 ${_n} ${_v} → ${_fname}"
+            rm -f "${_src}"
+            ok=0
+            for _u in "${_url}" "https://gh-proxy.com/${_url}" "https://ghproxy.net/${_url}"; do
+                curl -fL --connect-timeout 20 --retry 2 -o "${_src}.part" "${_u}" && mv "${_src}.part" "${_src}" && ok=1 && break
+                rm -f "${_src}.part"
+            done
+            [ "${ok}" = "1" ] || { echo "✗ ${_n} 下载失败：${_url}"; exit 1; }
+            _got="$(sha256sum "${_src}" | cut -d' ' -f1)"
+            [ "${_got}" = "${_sha}" ] || { echo "✗ ${_n} sha256 不符"; echo "  期望 ${_sha}"; echo "  实际 ${_got}"; exit 1; }
+            echo "[build]   ✓ ${_n} $(du -h "${_src}" | cut -f1)"
+        fi
+
+        case "${_n}" in
+            uv|python)
+                # 重压缩为 xz：只影响落包体积与装机解压耗时，不影响 facts 的
+                # artifacts sha（那是溯源值，按 lock 原样写入）
+                _out="${RT}/tools/${_n}.tar.xz"
+                if [ -f "${_out}" ] && [ "${_out}" -nt "${_src}" ]; then
+                    echo "[build]   ${_n} 的 .tar.xz 已是最新，跳过重压缩"
+                else
+                    echo "[build]   重压缩 ${_n} → ${_n}.tar.xz（xz -T0）…"
+                    _T="$(mktemp -d)"
+                    tar -xf "${_src}" -C "${_T}"
+                    ( cd "${_T}" && tar -cf "${_out}" --use-compress-program='xz -6 -T0' . )
+                    rm -rf "${_T}"
+                    _before="$(du -h "${_src}" | cut -f1)"
+                    echo "[build]   ✓ ${_n} ${_before} → $(du -h "${_out}" | cut -f1)"
+                fi
+                ;;
+            *)
+                cp -f "${_src}" "${RT}/tools/${_fname}"
+                echo "[build]   ✓ 入包 ${_fname} $(du -h "${RT}/tools/${_fname}" | cut -f1)"
+                ;;
+        esac
+    done < "${RT}/tools/.preset-tools.list"
+    rm -f "${RT}/tools/.preset-tools.list"
 fi
 
 # ── 7.5 脚本静态检查（2026-12-09 事故回归）────────────────────────

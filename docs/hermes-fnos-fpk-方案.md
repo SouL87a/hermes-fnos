@@ -23,6 +23,29 @@
 | `src+ffmpeg` | ②③ ffmpeg 工具包（121 MB） | 176 MB | 不 clone、不下 ffmpeg | B2+F |
 | `wheel+src` | ①② | 145 MB | 两段都省，装得最快 | — |
 | `full` | ①②③ | 262 MB | 全预置 | — |
+| `offline` | ①②③ + 工具闭包 | 410 MB | 全预置，装的时候几乎不联网 | — |
+| `cn` | ② + GitHub 系工具 + 裁剪版 ffmpeg | **197 MB** | 不 clone、不下 uv/python/ripgrep/ffmpeg | — |
+
+### `cn` 档为什么是这套组合
+
+按「源」而不是按「体积」决定预置什么。本机实测下载速度（8–15 秒探针）：
+
+| 源 | 速度 | 组件 |
+|---|---|---|
+| Nous CDN | 11.5 MB/s | pm 备用镜像 |
+| nodejs.org | 8.4 MB/s | node |
+| npm registry | 6.9 / 1.5 MB/s | pnpm / npm |
+| GitHub releases | 4.3 MB/s | uv、python、ripgrep、ffmpeg |
+| PyPI | 2.8 MB/s | 依赖 |
+
+GitHub 系在无代理环境通常最慢甚至被墙，所以 `cn` 预置它们；PyPI（有清华镜像）、nodejs、npm registry 可达且快，留给安装期下（约 145 MB）。
+
+两个体积优化（都写进构建脚本）：
+
+1. **ffmpeg 构建期裁剪**：上游 tarball 121 MB，其中 `bin/ffplay` 解压后 147 MB、另有 doc/man，Hermes 一次都不用（装机脚本本来就会删）。构建时就裁掉 → 80 MB，装机也少解 147 MB。
+2. **uv/python 重压 xz**：`uv.tar.gz` 16→12 MB、`python.tar.gz` 73→46 MB（`xz -6 -T0`）。facts 里的 `artifacts` sha 仍写 lock 原值（溯源），`digest` 按实际落盘树计算。
+
+工具预置的实现与 ffmpeg 预置同一套：包内放原始 tarball → 装机解到 `<data>/tools/<name>-<ver>-linux-x64` → 按 `facts.json` 结构登记 `artifacts/digest/entry/env.PATH/owners/target/version` → pm 判定已存在即不再下载。实测登记出的 digest 与真实 pm 安装的完全一致（python `7bbc7426f297f1a1`、ripgrep `bef91d9f17b2676d`、uv `f25b67ce4984de2e`），可作回归判据。
 
 用法：`bash packaging/fnOS/scripts/build.sh --preset full`；CI 里 `workflow_dispatch` 的
 `preset` 输入接受同名值，留空 = 出 `online` + `wheel` 两档。
