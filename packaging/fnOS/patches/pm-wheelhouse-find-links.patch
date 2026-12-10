@@ -8,17 +8,17 @@
          command = ["sync", "--locked" if locked else "--frozen", "--all-packages",
                     "--python", str(self.python)]
 +        # ── 打包层补丁（hermes-fnos）：把包内 wheelhouse 交给 uv sync ──
-+        # 两个坑（2026-12-10 实机 + 本地复现）：
++        # 三个坑（2026-12-10 实机）：
 +        # 1) uv sync 不认 UV_FIND_LINKS 环境变量，只认命令行 --find-links；
-+        # 2) 加了 find-links（源集合变了）后 --locked 会判定 lock 过期并去重新解析，
-+        #    在没有索引的情况下直接失败（"No solution found ... win32"）。实测：
-+        #      --locked  --no-index --find-links → 失败
-+        #      --frozen  --no-index --find-links → 10 秒装完 113 个包
-+        #    lock 文件随包分发、可信，所以严格模式下强制 --frozen。
++        # 2) 加 find-links 后 --locked 会判 lock 过期并去重解析，无索引时必失败
++        #    （实机报 "The lockfile at uv.lock needs to be updated"）→ 换 --frozen；
++        # 3) 即便全本地，uv 仍会先把 114 个 wheel 解包进 cache（实测这一步在安装
++        #    目录里只有 ~0.5MB/s、CPU 1%、无 socket），而 venv 一个文件都没写。
++        #    关掉缓存后直接 wheel→venv，实测 10 秒装完 113 个包。
 +        _whl = os.environ.get("HERMES_WHEELHOUSE", "").strip()
 +        if _whl:
 +            if os.environ.get("HERMES_WHEELHOUSE_STRICT", "0") == "1":
-+                command.append("--no-index")
++                command += ["--no-index", "--no-cache"]
 +                for _i, _part in enumerate(command):
 +                    if _part == "--locked":
 +                        command[_i] = "--frozen"
