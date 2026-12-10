@@ -412,7 +412,7 @@ install_source() {
         esac
         echo "${HERMES_REF}" > "${SRC}/.tarball-ref"
         log "✓ 源码就绪（包内预置）"
-        gitify_src
+        [ "${SKIP_GITIFY:-0}" = "1" ] || gitify_src
         return 0
     fi
 
@@ -469,7 +469,7 @@ install_source() {
             rm -rf "${tmp}"
             echo "${HERMES_REF}" > "${SRC}/.tarball-ref"
             log "✓ 源码就绪（tarball）"
-            gitify_src
+            [ "${SKIP_GITIFY:-0}" = "1" ] || gitify_src
             return 0
         fi
     done
@@ -1042,11 +1042,20 @@ PY
 }
 
 ensure_uv
-install_source
+### 源码解包与工具预置互不依赖，让它们并行：
+###   install_source（只解包，不建 git）→ bootstrap_python（读 lock）→
+###   后台 seed_preset_tools（解 6 个工具包，实测 19s）
+###   → 主线程 gitify_src（浅 fetch + checkout，实测 19s）
+### 两者原本串行占 38s，并行后约取最大值。
+SKIP_GITIFY=1 install_source
 apply_pm_patch
 [ "${MODE}" = "--source-only" ] && { log "仅源码模式，结束"; exit 0; }
 bootstrap_python
-seed_preset_tools
+seed_preset_tools & _seed_pid=$!
+gitify_src || { wait "${_seed_pid}" 2>/dev/null || true; die "源码 git 仓库初始化失败"; }
+if ! wait "${_seed_pid}"; then
+    die "工具预置失败（详见上方日志）"
+fi
 pm_install
 trim_install_footprint
 verify

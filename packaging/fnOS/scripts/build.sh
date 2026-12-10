@@ -997,6 +997,26 @@ fi
 # 剩下的联网大头（无代理/弱网时 151MB 就是 7 分钟以上）。
 # 做法与 ffmpeg 预置相同：把 lock 里的 linux-x64 产物放进包，装机时解到
 # <data>/tools 并按 pm 的 facts 结构登记，pm 判定「已存在」就不再下载。
+### 去调试段：fnOS 上没有 binutils（实测 `strip: command not found`），而官方二进制
+### 带着大量调试信息（实测 libpython3.14.so.1.0 130.6→20.1MB、python3 74.9→29.8MB、
+### node 143.4→111.5MB；ffmpeg 上游已 strip 过，无收益）。用自带 py 脚本只删非分配段
+### （.debug_* / .symtab / .strtab / .comment）：.dynsym/.rela.* 都在 PT_LOAD 内、
+### 原样保留，动态链接器不受影响。功能已本地验过：imports/sqlite/ssl/venv，
+### node crypto/worker。
+strip_preset_tree() {
+    local d="$1" py="${STAMP_PY:-python3}" scr="${PKG_DIR}/scripts/strip-elf.py"
+    [ -d "${d}" ] || return 0
+    if [ ! -f "${scr}" ]; then echo "[build]   ⚠ 缺 strip-elf.py，跳过去调试段"; return 0; fi
+    "${py}" -c 'import sys' 2>/dev/null || py=python3
+    local _n=0
+    while IFS= read -r -d '' f; do
+        "${py}" "${scr}" "${f}" 2>&1 | sed 's/^/[build]   /'
+        _n=$((_n+1))
+    done < <(find "${d}" -type f -size +8M -print0 2>/dev/null)
+    [ "${_n}" -gt 0 ] && echo "[build]   去调试段：扫过 ${_n} 个大文件"
+    return 0
+}
+
 if [ "${HERMES_PRESET_TOOLS:-0}" != "0" ]; then   # 1 = 全部；也可传逗号子集
     case "${HERMES_PRESET_TOOLS}" in
         1|all) _WANT="uv,node,npm,pnpm,python,ripgrep" ;;
@@ -1049,11 +1069,11 @@ PY
         fi
 
         case "${_n}" in
-            uv|python|npm|pnpm)
+            uv|python|npm|pnpm|node)
                 # 重压缩为 xz：只影响落包体积与装机解压耗时，不影响 facts 的
                 # artifacts sha（那是溯源值，按 lock 原样写入）
                 _out="${RT}/tools/${_n}.tar.xz"
-                _cxz="${_CACHE}/${_n}.tar.xz"
+                _cxz="${_CACHE}/${_n}-strip2.tar.xz"   # strip2：旧缓存没去调试段，不能复用
                 if [ -f "${_cxz}" ] && [ "${_cxz}" -nt "${_src}" ]; then
                     cp -f "${_cxz}" "${_out}"
                     echo "[build]   ${_n} 复用缓存的 .tar.xz（$(du -h "${_out}" | cut -f1)）"
@@ -1061,6 +1081,7 @@ PY
                     echo "[build]   重压缩 ${_n} → ${_n}.tar.xz（xz -6 -T0）…"
                     _T="$(mktemp -d)"
                     tar -xf "${_src}" -C "${_T}"
+                    strip_preset_tree "${_T}"
                     ( cd "${_T}" && tar -cf "${_out}" --use-compress-program='xz -6 -T0' . )
                     rm -rf "${_T}"
                     cp -f "${_out}" "${_cxz}" 2>/dev/null || true
