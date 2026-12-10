@@ -1,0 +1,24 @@
+--- a/pm/environment.py
++++ b/pm/environment.py
+@@ -568,12 +568,21 @@
+         # On POSIX, uv writes no __pycache__ (pip does), so --compile-bytecode avoids a
+         # foreground cold-compile stall on first import (#100461). On Windows, Defender
+         # scans every written .pyc (~24k files), so Python compiles imported modules lazily.
+         use_bytecode = _should_compile_bytecode(current_target()) if compile_bytecode is None else compile_bytecode
+         command = ["sync", "--locked" if locked else "--frozen", "--all-packages",
+                    "--python", str(self.python)]
++        # ── 打包层补丁（hermes-fnos）：把包内 wheelhouse 交给 uv sync ──
++        # uv sync 不认 UV_FIND_LINKS 环境变量（实测：冷缓存 + 死索引时仍去索引取
++        # setuptools 而失败），只有命令行 --find-links 生效；再加 --no-index 则完全
++        # 本地（实测 113 个包 / 10 秒）。没有这一步，冷装永远在下载约 238MB 依赖。
++        _whl = os.environ.get("HERMES_WHEELHOUSE", "").strip()
++        if _whl:
++            if os.environ.get("HERMES_WHEELHOUSE_STRICT", "0") == "1":
++                command.append("--no-index")
++            command += ["--find-links", _whl]
+         if use_bytecode:
+             command.append("--compile-bytecode")
+         if no_default_groups:
+             command.append("--no-default-groups")
+         if all_extras:
+             from pm.features import opt_in_extras

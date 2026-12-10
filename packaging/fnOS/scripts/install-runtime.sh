@@ -520,6 +520,20 @@ apply_pm_patch() {
     else
         log "⚠ pm 补丁未应用（上游源码已变化）；安装继续，仅下载慢一些"
     fi
+
+    ### 补丁 2/2：让 `uv sync` 用包内 wheelhouse。
+    ### 没有它，预置 wheelhouse 对冷装完全无效（uv sync 不认 UV_FIND_LINKS，
+    ### 只认命令行 --find-links），每次都要下载约 238MB —— 网差时就是 700 秒。
+    local wh_helper="${APP_DIR}/scripts/pm-wheelhouse-patch.sh"
+    if [ -f "${wh_helper}" ]; then
+        if bash "${wh_helper}" "${SRC}" >> "${LOG}" 2>&1; then
+            grep -q 'HERMES_WHEELHOUSE' "${SRC}/pm/environment.py" 2>/dev/null \
+                && log "✓ wheelhouse 补丁已生效（uv sync 用包内 wheel）" \
+                || log "  （wheelhouse 补丁未生效，冷装将联网下载依赖）"
+        else
+            log "⚠ wheelhouse 补丁失败；安装继续，冷装会联网下载依赖"
+        fi
+    fi
 }
 
 # ── 3. bootstrap Python ──────────────────────────────────────
@@ -729,7 +743,11 @@ PY
     local _wh="${DATA_DIR}/wheelhouse"
     if [ -d "${_wh}" ] && [ "$(ls "${_wh}" 2>/dev/null | wc -l)" -gt 0 ]; then
         envs+=("UV_FIND_LINKS=${_wh}")
-        log "预置 wheelhouse: ${_wh} ($(ls "${_wh}" | wc -l) 个) —— uv 优先本地取，装完即删"
+        ### 关键：pm 走的是 `uv sync`，它不认 UV_FIND_LINKS —— 必须由
+        ### wheelhouse 补丁把这两个变量变成命令行的 --find-links / --no-index。
+        envs+=("HERMES_WHEELHOUSE=${_wh}")
+        envs+=("HERMES_WHEELHOUSE_STRICT=1")
+        log "预置 wheelhouse: ${_wh} ($(ls "${_wh}" | wc -l) 个) —— uv sync 直接用它（--no-index），装完即删"
     elif [ -d "${APP_DIR}/runtime/wheelhouse" ]; then
         envs+=("UV_FIND_LINKS=${APP_DIR}/runtime/wheelhouse")
         log "预置 wheelhouse: ${APP_DIR}/runtime/wheelhouse ($(ls "${APP_DIR}/runtime/wheelhouse" | wc -l) 个)"
@@ -777,10 +795,27 @@ PY
             log "  若仍失败请看 ${LOG} 里的工具阶段输出"
         fi
     done
-    if ! (
+    ### 严格本地失败（wheelhouse 缺某个包）→ 放开 --no-index 联网重试一次。
+    ### 只在确实用了 wheelhouse 时才多这一次机会，正常路径不会多跑。
+    _pm_ok=0
+    if (
         cd "${SRC}" || exit 1
         env "${envs[@]}" "${BOOT_PY}" -m pm.cli "${args[@]}"
     ) 2>&1 | tee -a "${LOG}" "${_pm_out}" > /dev/null; then
+        _pm_ok=1
+    elif printf '%s\n' "${envs[@]}" | grep -qx 'HERMES_WHEELHOUSE_STRICT=1'; then
+        log "⚠ 完全本地安装失败（wheelhouse 可能缺个别包），放开索引联网重试一次…"
+        local -a _envs_relaxed=("${envs[@]/HERMES_WHEELHOUSE_STRICT=1/HERMES_WHEELHOUSE_STRICT=0}")
+        : > "${_pm_out}" 2>/dev/null || true
+        if (
+            cd "${SRC}" || exit 1
+            env "${_envs_relaxed[@]}" "${BOOT_PY}" -m pm.cli "${args[@]}"
+        ) 2>&1 | tee -a "${LOG}" "${_pm_out}" > /dev/null; then
+            _pm_ok=1
+            log "✓ 联网重试成功"
+        fi
+    fi
+    if [ "${_pm_ok}" = "0" ]; then
         # 失败：把【本次】pm 输出的末尾回显到安装日志（应用中心只显示这一层），
         # 再恢复运行期记录，让应用还能用旧环境启动 —— 否则「起不来 + 半升级」。
         # ⚠ 用单独的 _pm_out 而不是 tail 整个 LOG：后者会取到上一次的旧内容。
@@ -803,7 +838,8 @@ PY
         log "唤醒词：单独补装（numpy + pyopen_wakeword）…"
         local _wake_out="${DATA_DIR}/log/pm-wake.log"
         if ( cd "${SRC}" || exit 1
-             env "${envs[@]}" "${BOOT_PY}" -m pm.cli install --extra wake-openwakeword
+             env "${envs[@]/HERMES_WHEELHOUSE_STRICT=1/HERMES_WHEELHOUSE_STRICT=0}" \
+                 "${BOOT_PY}" -m pm.cli install --extra wake-openwakeword
            ) >> "${_wake_out}" 2>&1; then
             log "✓ 唤醒词引擎已安装（Hey Hermes 免手唤醒可用）"
         else

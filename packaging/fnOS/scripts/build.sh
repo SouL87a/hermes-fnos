@@ -684,6 +684,15 @@ if [ -f "${HERE}/../patches/pm-download-timeout.patch" ]; then
 else
     echo "⚠ 缺 patches/pm-download-timeout.patch（pm 调优将跳过）"
 fi
+# wheelhouse → uv sync 补丁（冷装不再下载 238MB 依赖）
+cp "${HERE}/pm-wheelhouse-patch.sh" "${APP_DIR}/scripts/pm-wheelhouse-patch.sh"
+chmod 755 "${APP_DIR}/scripts/pm-wheelhouse-patch.sh"
+if [ -f "${HERE}/../patches/pm-wheelhouse-find-links.patch" ]; then
+    cp "${HERE}/../patches/pm-wheelhouse-find-links.patch" "${APP_DIR}/scripts/pm-wheelhouse-find-links.patch"
+    chmod 644 "${APP_DIR}/scripts/pm-wheelhouse-find-links.patch"
+else
+    echo "⚠ 缺 patches/pm-wheelhouse-find-links.patch（冷装会走网络）"
+fi
 # 注：不再提供 bin/hermes-update。源码在数据目录且带 .git，
 # 直接用上游 `hermes update`（CLI 入口在 bin/hermes）。
 
