@@ -43,45 +43,53 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "这里只决定能不能从局域网直连端口，桌面图标（飞牛网关）始终可用。"
+        "helpText": "这里只决定能不能从局域网直连端口；飞牛桌面图标始终可用。"
       },
       {
         "type": "tips",
-        "helpText": "desktop（Webapp 工作区）端口：http://<NAS地址>:9221（service_port，始终监听）；旧管理面板 9220 默认不启动。"
+        "helpText": "desktop（Webapp 工作区）是本应用的 service_port，端口 9221。"
       },
       {
         "type": "radio",
         "field": "wizard_webapp_port_access",
-        "label": "desktop 端口直连（9221）",
+        "label": "desktop 端口（http://NAS:9221）",
         "options": [
           {
-            "label": "允许",
+            "label": "允许直连",
             "value": "on"
           },
           {
-            "label": "禁止（只走桌面图标）",
-            "value": "off"
-          }
-        ]
-      },
-      {
-        "type": "radio",
-        "field": "wizard_dash_port_access",
-        "label": "旧管理面板 9220（官方已弃用，默认不启动）",
-        "options": [
-          {
-            "label": "允许（排障用）",
-            "value": "on"
-          },
-          {
-            "label": "禁止（默认）",
+            "label": "禁止直连（只走飞牛网关）",
             "value": "off"
           }
         ]
       },
       {
         "type": "tips",
-        "helpText": "关闭 desktop 端口后，网关 /app/hermes-desktop 仍进 desktop（只绑本机）；9220 关闭则完全不启动该进程、不占端口。改动后需重启应用生效。"
+        "helpText": "Dashboard 是官方已弃用的旧管理面板，端口 9220。"
+      },
+      {
+        "type": "tips",
+        "helpText": "关闭 desktop 直连只绑本机；Dashboard 不启动则完全无监听、不占端口。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_dash_port_access",
+        "label": "Dashboard 端口（http://NAS:9220，官方已弃用）",
+        "options": [
+          {
+            "label": "启动（排障时才需要）",
+            "value": "on"
+          },
+          {
+            "label": "不启动（默认，不占端口）",
+            "value": "off"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "改动后需重启应用生效。"
       }
     ]
   },

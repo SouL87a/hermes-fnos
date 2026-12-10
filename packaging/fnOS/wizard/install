@@ -69,48 +69,52 @@
     ]
   },
   {
-    "stepTitle": "访问方式（默认关闭）",
+    "stepTitle": "访问方式（端口直连）",
     "items": [
       {
         "type": "tips",
-        "helpText": "默认不开放端口，只走飞牛登录态，最安全。"
+        "helpText": "默认不开放端口直连：桌面图标经飞牛网关进入，只认飞牛登录态。"
       },
       {
         "type": "tips",
-        "helpText": "desktop（webapp）是完整工作区（会话、技能、终端、文件），也是本应用的 service_port（9221），桌面图标默认打开它。"
+        "helpText": "desktop（Webapp 工作区）就是本应用的 service_port，端口 9221。"
       },
       {
         "type": "tips",
-        "helpText": "9220 是旧管理面板（官方已弃用，替代方案是 desktop/webapp）。本包默认【不启动它】——关掉就是连进程都不起，不占端口。"
-      },
-      {
-        "type": "tips",
-        "helpText": "只有排障需要时才开 9220：开启后访问 http://<NAS地址>:9220。日常访问用 desktop（http://<NAS地址>:9221 或飞牛桌面图标）。"
+        "helpText": "desktop 关闭直连时只绑本机，飞牛网关照常可用；开启后手机/平板可直接访问。"
       },
       {
         "type": "radio",
         "field": "wizard_webapp_port_access",
-        "label": "desktop 端口直连（http://NAS:9221，service_port）",
+        "label": "desktop 端口（http://NAS:9221）",
         "initValue": "off",
         "options": [
           {
-            "label": "允许（手机/平板可直接打开）",
+            "label": "允许直连（手机/平板可直接打开）",
             "value": "on"
           },
           {
-            "label": "关闭（默认，只走飞牛网关/桌面图标）",
+            "label": "禁止直连（默认，只走飞牛网关）",
             "value": "off"
           }
         ]
       },
       {
+        "type": "tips",
+        "helpText": "Dashboard 是官方已弃用的旧管理面板，端口 9220。"
+      },
+      {
+        "type": "tips",
+        "helpText": "本包默认不启动 Dashboard：不监听、不占端口、不产生常驻进程。"
+      },
+      {
         "type": "radio",
         "field": "wizard_dash_port_access",
-        "label": "旧管理面板 9220（官方已弃用，默认不启动）",
+        "label": "Dashboard 端口（http://NAS:9220，官方已弃用）",
         "initValue": "off",
         "options": [
           {
-            "label": "开启（排障时才需要）",
+            "label": "启动（排障时才需要）",
             "value": "on"
           },
           {
@@ -118,6 +122,10 @@
             "value": "off"
           }
         ]
+      },
+      {
+        "type": "tips",
+        "helpText": "日常访问用 desktop：飞牛桌面图标，或开启直连后的 http://NAS:9221。"
       }
     ]
   },
@@ -127,6 +135,10 @@
       {
         "type": "tips",
         "helpText": "@@PRESET_NETWORK_NOTE@@"
+      },
+      {
+        "type": "tips",
+        "helpText": "安装过程中请不要关闭应用中心页面。"
       },
       {
         "type": "tips",
