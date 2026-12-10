@@ -1,6 +1,6 @@
 --- a/pm/environment.py
 +++ b/pm/environment.py
-@@ -568,12 +568,21 @@
+@@ -568,12 +568,28 @@
          # On POSIX, uv writes no __pycache__ (pip does), so --compile-bytecode avoids a
          # foreground cold-compile stall on first import (#100461). On Windows, Defender
          # scans every written .pyc (~24k files), so Python compiles imported modules lazily.
@@ -8,13 +8,20 @@
          command = ["sync", "--locked" if locked else "--frozen", "--all-packages",
                     "--python", str(self.python)]
 +        # ── 打包层补丁（hermes-fnos）：把包内 wheelhouse 交给 uv sync ──
-+        # uv sync 不认 UV_FIND_LINKS 环境变量（实测：冷缓存 + 死索引时仍去索引取
-+        # setuptools 而失败），只有命令行 --find-links 生效；再加 --no-index 则完全
-+        # 本地（实测 113 个包 / 10 秒）。没有这一步，冷装永远在下载约 238MB 依赖。
++        # 两个坑（2026-12-10 实机 + 本地复现）：
++        # 1) uv sync 不认 UV_FIND_LINKS 环境变量，只认命令行 --find-links；
++        # 2) 加了 find-links（源集合变了）后 --locked 会判定 lock 过期并去重新解析，
++        #    在没有索引的情况下直接失败（"No solution found ... win32"）。实测：
++        #      --locked  --no-index --find-links → 失败
++        #      --frozen  --no-index --find-links → 10 秒装完 113 个包
++        #    lock 文件随包分发、可信，所以严格模式下强制 --frozen。
 +        _whl = os.environ.get("HERMES_WHEELHOUSE", "").strip()
 +        if _whl:
 +            if os.environ.get("HERMES_WHEELHOUSE_STRICT", "0") == "1":
 +                command.append("--no-index")
++                for _i, _part in enumerate(command):
++                    if _part == "--locked":
++                        command[_i] = "--frozen"
 +            command += ["--find-links", _whl]
          if use_bytecode:
              command.append("--compile-bytecode")
