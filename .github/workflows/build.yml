@@ -383,7 +383,12 @@ jobs:
           #   在 set -o pipefail 下整条命令替换返回非零，set -e 直接终止发布
           #   （实机 2026-11-06：`sed: couldn't flush stdout: Broken pipe`）。
           #   改用 awk 读完整个输入再截取，不提前关闭管道。
-          PREV_TAG="$(git tag --list 'v*' --sort=-v:refname | grep -vx "${TAG}" | awk 'NR==1' || true)"
+          # ⚠ 不能用 `--sort=-v:refname` 取第一个：本仓库 tag 混了两种命名
+          #   （日期式 v2026.9.24 与 semver v0.23.5），版本排序把 2026 排在
+          #   1.0.0 前面 → 变更列表从一年前的日期 tag 起算，列出 14 个无关提交。
+          #   改用 git describe：取「当前 HEAD 的上一个 tag」，天然按提交拓扑判断。
+          PREV_TAG="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
+          [ -n "${PREV_TAG}" ] || PREV_TAG="$(git tag --list 'v*' --sort=-v:refname | grep -vx "${TAG}" | awk 'NR==1' || true)"
           if [ -n "${PREV_TAG}" ]; then
             # 只取 commit 标题第一行、去掉常规前缀（修 xxx：/CI：等），限量 8 条
             CHANGES="$(git log --no-merges --pretty=format:'%s' "${PREV_TAG}..HEAD" \
