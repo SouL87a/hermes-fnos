@@ -76,7 +76,7 @@ case "${PRESET}" in
     full|all)                     PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 ;;
     offline|离网)                 PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 HERMES_PRESET_TOOLS=1 ;;
     cn|store|国内)                PRESET=""; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 \
-                                    HERMES_PRESET_FFMPEG_TRIM=1 HERMES_PRESET_TOOLS="uv,python,ripgrep" ;;
+                                    HERMES_PRESET_FFMPEG_TRIM=2 HERMES_PRESET_TOOLS="uv,python,ripgrep" ;;
     *) echo "✗ 未知档位：${PRESET}；可用 online / wheel / src / src+ffmpeg / wheel+src / full"; exit 1 ;;
 esac
 if [ -n "${PRESET}" ]; then
@@ -945,7 +945,8 @@ if [ "${HERMES_PRESET_FFMPEG:-0}" = "1" ]; then
     # 但那是在装完之后。提前在包里裁掉，包体直接从 121MB 降到 ~80MB，
     # 装机也少解 147MB 的 ffplay。facts 的 artifacts sha 仍用 lock 原值（溯源用），
     # digest 按实际落盘树计算，不影响 pm 的判定。
-    if [ "${HERMES_PRESET_FFMPEG_TRIM:-0}" = "1" ]; then
+    # 1 = 去 ffplay/doc/man；2 = 再去 ffprobe（cn 档）。两者都进这个块，故用 != 0
+    if [ "${HERMES_PRESET_FFMPEG_TRIM:-0}" != "0" ]; then
         echo "[build]   裁剪 ffmpeg（去 ffplay/doc/man）…"
         _T="$(mktemp -d)"
         tar -xJf "${_out}" -C "${_T}"
@@ -953,6 +954,13 @@ if [ "${HERMES_PRESET_FFMPEG:-0}" = "1" ]; then
         [ -n "${_D}" ] || { echo "✗ ffmpeg 结构异常"; exit 1; }
         rm -f "${_D}/bin/ffplay"
         rm -rf "${_D}/doc" "${_D}/man" "${_D}/share/man" "${_D}/share/doc" 2>/dev/null || true
+        # 2 级裁剪：连 ffprobe 也去掉（单 bin/ffmpeg 实测 41.5MB，两个 82.9MB）。
+        # 依据：pm/packages.py 的 binary_rel 只要求 bin/ffmpeg；上游对 ffprobe 的
+        # 调用都是 best-effort（取音频时长/语音气泡时长，有 mutagen/wave 兜底，
+        # 缺失只表现为「时长显示 0:00」，不影响播放与转写）。
+        if [ "${HERMES_PRESET_FFMPEG_TRIM}" = "2" ]; then
+            rm -f "${_D}/bin/ffprobe"
+        fi
         _before="$(du -h "${_out}" | cut -f1)"
         mv "${_out}" "${_out}.full"
         ( cd "${_T}" && tar -cJf "${_out}" . )
@@ -1024,14 +1032,17 @@ PY
                 # 重压缩为 xz：只影响落包体积与装机解压耗时，不影响 facts 的
                 # artifacts sha（那是溯源值，按 lock 原样写入）
                 _out="${RT}/tools/${_n}.tar.xz"
-                if [ -f "${_out}" ] && [ "${_out}" -nt "${_src}" ]; then
-                    echo "[build]   ${_n} 的 .tar.xz 已是最新，跳过重压缩"
+                _cxz="${_CACHE}/${_n}.tar.xz"
+                if [ -f "${_cxz}" ] && [ "${_cxz}" -nt "${_src}" ]; then
+                    cp -f "${_cxz}" "${_out}"
+                    echo "[build]   ${_n} 复用缓存的 .tar.xz（$(du -h "${_out}" | cut -f1)）"
                 else
-                    echo "[build]   重压缩 ${_n} → ${_n}.tar.xz（xz -T0）…"
+                    echo "[build]   重压缩 ${_n} → ${_n}.tar.xz（xz -6 -T0）…"
                     _T="$(mktemp -d)"
                     tar -xf "${_src}" -C "${_T}"
                     ( cd "${_T}" && tar -cf "${_out}" --use-compress-program='xz -6 -T0' . )
                     rm -rf "${_T}"
+                    cp -f "${_out}" "${_cxz}" 2>/dev/null || true
                     _before="$(du -h "${_src}" | cut -f1)"
                     echo "[build]   ✓ ${_n} ${_before} → $(du -h "${_out}" | cut -f1)"
                 fi

@@ -33,7 +33,8 @@ REPO="NousResearch/hermes-agent"
 
 mkdir -p "${DATA_DIR}/log" "${UV_STORE}"
 
-log() { printf '%s\n' "$*" | tee -a "${LOG}"; }
+# 前缀 [123s] 是脚本启动以来的累计秒数：装机后可直接看出哪一步最花时间
+log() { printf '[%3ss] %s\n' "${SECONDS:-0}" "$*" | tee -a "${LOG}"; }
 die() { log "✗ $*"; exit 1; }
 
 # 上游 ref：优先环境变量，否则读包内的 upstream-ref（构建期写入，与包版本一致）。
@@ -164,6 +165,29 @@ ensure_uv() {
         log "✓ uv 已存在: $("${bin}" --version)"
         UV="${bin}"; return 0
     fi
+    ### 包内预置优先：cn/offline 档把 uv 打进了包 → 就地解开，不联网。
+    ### （此前 uv 是【先下载再预置】，等于白走一趟 GitHub：实测日志里
+    ###   "获取 uv 0.13.5…" 出现在 "✓ uv 已在 uv-0.13.5-linux-x64，跳过预置" 之前。）
+    local preset="${APP_DIR}/runtime/tools/uv.tar.xz"
+    if [ -f "${preset}" ]; then
+        log "使用包内预置 uv ${UV_VER}（不联网）"
+        local pt; pt="$(mktemp -d)"
+        if tar --use-compress-program='xz -d -T0' -xf "${preset}" -C "${pt}" >> "${LOG}" 2>&1; then
+            local inner; inner="$(find "${pt}" -mindepth 1 -maxdepth 1 -type d | head -1)"
+            mkdir -p "${entry}"
+            [ -n "${inner}" ] && [ -f "${inner}/uv" ] && mv -f "${inner}/uv" "${bin}" 2>/dev/null || true
+            [ -n "${inner}" ] && [ -f "${inner}/uvx" ] && mv -f "${inner}/uvx" "${entry}/uvx" 2>/dev/null || true
+            chmod +x "${bin}" "${entry}/uvx" 2>/dev/null || true
+            rm -rf "${pt}"
+            if [ -x "${bin}" ] && "${bin}" --version > /dev/null 2>&1; then
+                UV="${bin}"; log "✓ uv $("${bin}" --version)（包内预置）"; return 0
+            fi
+            log "⚠ 包内 uv 不可用，回落到下载"
+        else
+            rm -rf "${pt}"; log "⚠ 包内 uv 解包失败，回落到下载"
+        fi
+    fi
+
     local url="https://github.com/astral-sh/uv/releases/download/${UV_VER}/uv-x86_64-unknown-linux-gnu.tar.gz"
     local tmp; tmp="$(mktemp -d)"
     log "获取 uv ${UV_VER}…"
@@ -243,7 +267,7 @@ gitify_src() {
              && git init -q \
              && git config gc.auto 0 \
              && git remote add origin "${u}" \
-             && git fetch --depth 1 origin "refs/tags/${HERMES_REF}:refs/tags/${HERMES_REF}" >> "${LOG}" 2>&1 \
+             && git -c http.lowSpeedLimit=20480 -c http.lowSpeedTime=20 fetch --depth 1 origin "refs/tags/${HERMES_REF}:refs/tags/${HERMES_REF}" >> "${LOG}" 2>&1 \
              && git checkout -f -q --detach "refs/tags/${HERMES_REF}" >> "${LOG}" 2>&1 ); then
             fetched=1
             break
@@ -871,7 +895,8 @@ seed_preset_tools() {
 
         tmp="$(mktemp -d)"
         case "${tarball}" in
-            *.tar.xz) tar -xJf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1 || { log "⚠ ${name} 解包失败（回落联网）"; rm -rf "${tmp}"; continue; } ;;
+            # xz 用多线程解压：构建期用 `xz -6 -T0` 压缩成多块，解压实测 4.77s→2.69s（python 261MB）
+            *.tar.xz) tar --use-compress-program='xz -d -T0' -xf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1 || { log "⚠ ${name} 解包失败（回落联网）"; rm -rf "${tmp}"; continue; } ;;
             *)        tar -xzf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1 || { log "⚠ ${name} 解包失败（回落联网）"; rm -rf "${tmp}"; continue; } ;;
         esac
         inner="$(find "${tmp}" -mindepth 1 -maxdepth 1 -type d | head -1)"
