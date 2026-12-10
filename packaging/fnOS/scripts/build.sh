@@ -14,7 +14,17 @@
 #   bash packaging/fnOS/scripts/build.sh
 #   bash packaging/fnOS/scripts/build.sh --src /path/to/hermes-agent   # 复用已有源码树
 #   bash packaging/fnOS/scripts/build.sh --skip-web                    # 跳过前端构建（复用已有 web_dist）
+#   bash packaging/fnOS/scripts/build.sh --preset wheel                # 内置 Python 依赖 wheelhouse
 #   HERMES_VERSION=0.2.0 bash packaging/fnOS/scripts/build.sh
+#
+# 档位（--preset）——名字 = 包里预置了哪几块，安装期就少下哪几块：
+#   online      —              25MB      全在线（默认）
+#   wheel       ① 依赖         111MB     装时不从 PyPI 下 900MB
+#   src         ② 源码          55MB     装时不 clone（唯一必须翻墙的环节）
+#   src+ffmpeg  ②③            176MB
+#   wheel+src   ①②            145MB     装得最快（旧称「B2 合并档」）
+#   full        ①②③          266MB     最快且含 ffmpeg
+#   旧名兼容：B = wheel、B2 = src、B2+F = src+ffmpeg。
 #
 # 前置：bash、curl、tar、python3（>=3.10，仅构建脚本自用）；前端构建需 node/npm。
 #
@@ -41,11 +51,30 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --src)      SRC_DIR_ARG="${2:-}"; shift 2 ;;
         --skip-web) SKIP_WEB=1; shift ;;
-        --preset)   PRESET="${2:-}"; shift 2 ;;   # B = 预置 Python 压缩包 + wheelhouse
-        -h|--help)  sed -n '2,30p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        --preset)   PRESET="${2:-}"; shift 2 ;;
+        -h|--help)  sed -n '2,42p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *)          echo "未知参数：$1"; exit 1 ;;
     esac
 done
+
+# ── 档位归一化 ───────────────────────────────────────────────
+# 安装期三个「联网/费时」环节各对应一个预置：
+#   ① Python 依赖（~900MB PyPI）        → runtime/wheelhouse     +86MB
+#   ② 源码 clone（GitHub，唯一必须翻墙）  → runtime/src.tgz        +34MB
+#   ③ ffmpeg 工具包（120.7MB）           → runtime/tools/ffmpeg   +121MB
+# 档位名就是预置了哪几块。旧名保留为别名，语义不变。
+case "${PRESET}" in
+    ''|A|a|online)                : ;;
+    B|b|wheel|wheelhouse)         PRESET="B" ;;
+    B2|b2|src)                    PRESET=""; export HERMES_PRESET_SRC=1 ;;
+    B2F|b2f|B2+F|b2+f|src+ffmpeg) PRESET=""; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 ;;
+    wheel+src|b+src)              PRESET="B"; export HERMES_PRESET_SRC=1 ;;
+    full|all)                     PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 ;;
+    *) echo "✗ 未知档位：${PRESET}；可用 online / wheel / src / src+ffmpeg / wheel+src / full"; exit 1 ;;
+esac
+if [ -n "${PRESET}" ]; then
+    echo "[build] 档位：wheel=${PRESET} src=${HERMES_PRESET_SRC:-0} ffmpeg=${HERMES_PRESET_FFMPEG:-0}"
+fi
 
 # ── 工具定位 ─────────────────────────────────────────────────
 if [ -z "${FNPACK:-}" ]; then
@@ -316,13 +345,39 @@ if [ "${PRESET}" = "B" ]; then
         --abi abi3
         --abi none)
     [ -n "${HERMES_PIP_INDEX:-}" ] && PIP_ARGS+=(--index-url "${HERMES_PIP_INDEX}")
-    # ⚠ 构建机 python3 可能没有 pip 模块（WSL Debian 实测就没有）→ 先 ensurepip。
-    if ! "${STAMP_PY}" -m pip --version > /dev/null 2>&1; then
-        echo "[build]   python3 缺 pip，ensurepip 补装…"
-        "${STAMP_PY}" -m ensurepip --upgrade >> /dev/null 2>&1             || { echo "✗ python3 无 pip 且 ensurepip 失败"; exit 1; }
+    ### ⚠⚠ pip 会用【运行它的解释器】去求值 requirements.lock 里的环境标记。
+    ###   上游 uv export 给每一行都打了 `; python_full_version >= '3.14'`，
+    ###   所以用 3.11/3.12 的 pip 下载时，所有行都被判定「不适用」→
+    ###   一个 wheel 都不下，却仍然 exit 0，wheelhouse 目录为空、包体静默退回在线版。
+    ###   （2026-12-10 本机实测：wheelhouse ✓ (0 个, 0)，而 CI 同版本是 114 个 84M。）
+    ###   因此这里必须挑一个 ≥3.14 的解释器；可用 HERMES_PIP_PY 显式指定。
+    PIP_PY="${HERMES_PIP_PY:-}"
+    if [ -z "${PIP_PY}" ]; then
+        for _cand in python3.14 python3.13 python3.12 python3 python; do
+            command -v "${_cand}" > /dev/null 2>&1 || continue
+            _v="$("${_cand}" -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 0.0)"
+            case "${_v}" in
+                3.1[4-9]|3.[2-9][0-9]|4.*) PIP_PY="${_cand}"; PIP_PY_V="${_v}"; break ;;
+            esac
+        done
     fi
-    "${STAMP_PY}" -m pip "${PIP_ARGS[@]}" 2>&1 | tail -20         || { echo "✗ wheelhouse 下载失败（上方为 pip 输出）"; exit 1; }
-    echo "[build]   wheelhouse ✓ ($(ls "${RT}/wheelhouse" | wc -l) 个, $(du -sh "${RT}/wheelhouse" | cut -f1))"
+    [ -n "${PIP_PY}" ] || {
+        echo "✗ 档位 B 需要 Python ≥3.14 的 pip：requirements.lock 的每行都带"
+        echo "  marker 'python_full_version >= 3.14'，低版本 pip 会把全部依赖判为不适用、"
+        echo "  静默产出空 wheelhouse。请把 3.14 放进 PATH，或设 HERMES_PIP_PY=/path/to/python3.14"
+        exit 1
+    }
+    echo "[build]   wheelhouse 使用 ${PIP_PY} (Python ${PIP_PY_V:-?})"
+    # ⚠ 构建机 python 可能没有 pip 模块（WSL Debian 实测就没有）→ 先 ensurepip。
+    if ! "${PIP_PY}" -m pip --version > /dev/null 2>&1; then
+        echo "[build]   ${PIP_PY} 缺 pip，ensurepip 补装…"
+        "${PIP_PY}" -m ensurepip --upgrade >> /dev/null 2>&1             || { echo "✗ ${PIP_PY} 无 pip 且 ensurepip 失败"; exit 1; }
+    fi
+    "${PIP_PY}" -m pip "${PIP_ARGS[@]}" 2>&1 | tail -20         || { echo "✗ wheelhouse 下载失败（上方为 pip 输出）"; exit 1; }
+    _wh="$(ls "${RT}/wheelhouse" 2>/dev/null | wc -l)"
+    echo "[build]   wheelhouse ✓ (${_wh} 个, $(du -sh "${RT}/wheelhouse" | cut -f1))"
+    ### 闸门：B 档的核心价值就是「不联网装依赖」，空 wheelhouse 等于白打 25MB 包。
+    [ "${_wh}" -gt 0 ] || { echo "✗ 档位 B 的 wheelhouse 为空（pip 把依赖全判为不适用）→ 拒绝出包"; exit 1; }
 fi
 
 ### 安装前端依赖。上游 v0.23.1 起从 npm 换成 **pnpm**，且 package.json 的

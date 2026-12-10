@@ -181,8 +181,19 @@ if [ "${PRESET}" = "A" ]; then
     ok "档位 A：未预置运行时，体积 $(du -h "${FPK}" | cut -f1)（上限 110MB）"
 else
     # ── B 版：预置 Python + wheelhouse ──
-    if [ "${SIZE}" -gt 272629760 ]; then
-        fail "档位B 体积 $(du -h "${FPK}" | cut -f1) 超过 260MB —— wheelhouse/Python 预置异常膨胀"
+    # 体积上限按【实际预置了哪几项】累加，而不是写死一个数：
+    #   基线（两套前端 + app 树）≈ 27MB，留 40MB 余量
+    #   wheelhouse ≈ +86MB     src.tgz ≈ +35MB
+    #   ffmpeg ≈ +121MB        CPython ≈ +73MB
+    # 写死 260MB 是只有 wheelhouse 时代的值，加 src/ffmpeg 后（full 档 262MB）
+    # 会被误判为「异常膨胀」。
+    _max=$(( 40*1024*1024 ))
+    grep -q '^runtime/wheelhouse/'  <<<"${A}" && _max=$(( _max + 110*1024*1024 ))
+    grep -qx -- 'runtime/src.tgz'   <<<"${A}" && _max=$(( _max + 45*1024*1024 ))
+    grep -q  '^runtime/tools/ffmpeg'<<<"${A}" && _max=$(( _max + 135*1024*1024 ))
+    grep -qx -- 'runtime/python.tar.gz' <<<"${A}" && _max=$(( _max + 80*1024*1024 ))
+    if [ "${SIZE}" -gt "${_max}" ]; then
+        fail "档位B 体积 $(du -h "${FPK}" | cut -f1) 超过按预置项累加的上限 $((_max/1048576))MB —— 预置异常膨胀"
     fi
     # requirements.lock 与 wheelhouse 是 B 档的本体（离网 pip install 用）。
     # CPython 压缩包【不再强制】：build.sh 默认跳过，由应用中心 install_dep_apps
@@ -198,6 +209,13 @@ else
     if ! grep -q '^runtime/wheelhouse/' <<<"${A}"; then
         fail "档位B 缺少 runtime/wheelhouse/"
     fi
+    # 空目录同样算失败：pip 用错 Python 版本时会把 requirements.lock 的
+    # `python_full_version >= 3.14` 标记全判为不适用，一个 wheel 都不下、
+    # 却 exit 0（2026-12-10 本机：wheelhouse 0 个、包体静默退回 25MB）。
+    if ! grep -qE '^runtime/wheelhouse/.+\.whl$' <<<"${A}"; then
+        fail "档位B 的 wheelhouse 为空（pip 解释器版本不匹配？）"
+    fi
+    ok "档位B：wheelhouse $(grep -cE '^runtime/wheelhouse/.+\.whl$' <<<"${A}") 个 wheel"
 
     # 真正解出 wheelhouse 看内容 —— 这是 Pillow 冲突修复的回归守卫。
     if tar -xzf "${X}/app.tgz" -C "${X}" runtime/wheelhouse runtime/requirements.lock 2>/dev/null; then

@@ -18,7 +18,7 @@ on:
         required: false
         default: ""
       preset:
-        description: "打包档位：留空=两档都出；A=仅在线版(~25MB)；B=仅预置 wheelhouse(~111MB，CPython 走应用中心 python314)"
+        description: "档位：留空=online+wheel 两档；或单档：online | wheel | src | src+ffmpeg | wheel+src | full（旧名 A/B/B2/B2+F 仍可用）"
         required: false
         default: ""
       publish_release:
@@ -51,6 +51,7 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
       ref: ${{ steps.ver.outputs.ref }}
+      preset_name: ${{ steps.presets.outputs.preset_name }}
     steps:
       - uses: actions/checkout@v4
 
@@ -128,16 +129,24 @@ jobs:
         id: presets
         run: |
           set -e
-          # 手动触发取输入；push/tag 事件没有 inputs，留空即全量
-          IN="${{ github.event.inputs.preset }}"
-          IN="$(printf '%s' "$IN" | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]')"
+          # 手动触发取输入；push/tag 事件没有 inputs → 留空 = 默认两档
+          IN_RAW="${{ github.event.inputs.preset }}"
+          # 归一化：小写、去空白；`+` 是档位名的一部分，保留
+          IN="$(printf '%s' "$IN_RAW" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          # 档位 = 包里预置了哪几块：① wheelhouse ② 源码 ③ ffmpeg
+          BUILD_A=0; BUILD_B=0; PNAME=""
           case "$IN" in
-            B|A) DO="$IN" ;;
-            "")  DO="A B" ;;
-            *)   echo "::error::未知 preset：$IN（只接受 A 或 B）"; exit 1 ;;
+            "")                   BUILD_A=1; BUILD_B=1; PNAME="wheel" ;;
+            a|online)             BUILD_A=1 ;;
+            b|wheel|wheelhouse)   BUILD_B=1; PNAME="wheel" ;;
+            b2|src)               BUILD_B=1; PNAME="src" ;;
+            b2f|src+ffmpeg)       BUILD_B=1; PNAME="src+ffmpeg" ;;
+            wheel+src|b+src)      BUILD_B=1; PNAME="wheel+src" ;;
+            full|all)             BUILD_B=1; PNAME="full" ;;
+            *) echo "::error::未知 preset：${IN}（可用 online / wheel / src / src+ffmpeg / wheel+src / full，或留空）"; exit 1 ;;
           esac
-          echo "do=$DO" >> "$GITHUB_OUTPUT"
-          echo "本次构建档位：$DO"
+          { echo "build_a=$BUILD_A"; echo "build_b=$BUILD_B"; echo "preset_name=$PNAME"; } >> "$GITHUB_OUTPUT"
+          echo "本次构建：online=$BUILD_A 预置档=$BUILD_B（${PNAME:-—}）"
 
       # ── 签名准备 ────────────────────────────────────────────────
       # 应用商店只接受已签名包，而 fnpack 是唯一能产出 META-INF 签名块的入口。
@@ -176,7 +185,7 @@ jobs:
           fi
 
       - name: Build fpk (online)
-        if: contains(steps.presets.outputs.do, 'A')
+        if: steps.presets.outputs.build_a == '1'
         run: |
           set -e
           bash packaging/fnOS/scripts/build.sh
@@ -184,7 +193,7 @@ jobs:
           FPK=""
           for f in packaging/fnOS/dist/hermes-desktop-*.fpk; do
             case "$f" in
-              *-online.fpk|*-presetB.fpk) ;;
+              *-online.fpk|*-preset.fpk) ;;
               *) FPK="$f" ;;
             esac
           done
@@ -192,7 +201,7 @@ jobs:
           mv "$FPK" "${FPK%.fpk}-online.fpk"
 
       - name: Build fpk (preset B)
-        if: contains(steps.presets.outputs.do, 'B')
+        if: steps.presets.outputs.build_b == '1'
         run: |
           set -e
           # ⚠ 不能 `rm -f dist/hermes-*.fpk`：A+B 全量构建时那会把上一步刚
@@ -200,22 +209,22 @@ jobs:
           #   只清【未带档位后缀】的中间产物（build.sh 的原始输出名）。
           for f in packaging/fnOS/dist/hermes-desktop-*.fpk; do
             case "$f" in
-              *-online.fpk|*-presetB.fpk) ;;   # 已归档，保留
+              *-online.fpk|*-preset.fpk) ;;   # 已归档，保留
               *) rm -f "$f" ;;                 # 中间产物，清掉
             esac
           done
-          bash packaging/fnOS/scripts/build.sh --preset B
+          bash packaging/fnOS/scripts/build.sh --preset "${{ steps.presets.outputs.preset_name }}"
           # 取 build.sh 的原始输出（无档位后缀）：此时 dist 里还留着已归档的
           # A 版，不能简单 `ls -t | head -1`（A 可能比 B 新 → 取错）。
           FPK=""
           for f in packaging/fnOS/dist/hermes-desktop-*.fpk; do
             case "$f" in
-              *-online.fpk|*-presetB.fpk) ;;
+              *-online.fpk|*-preset.fpk) ;;
               *) FPK="$f" ;;
             esac
           done
           [ -n "$FPK" ] || { echo "✗ 未找到 B 版原始产物"; ls -la packaging/fnOS/dist/; exit 1; }
-          mv "$FPK" "${FPK%.fpk}-presetB.fpk"
+          mv "$FPK" "${FPK%.fpk}-preset.fpk"
 
       - name: Verify signature
         run: |
@@ -259,12 +268,14 @@ jobs:
         run: |
           set -e
           # 按本次构建的档位逐个校验：单独跑 B 时不应要求 A 存在（反之亦然）。
-          PRESETS="${{ steps.presets.outputs.do }}"
+          PRESETS=""
+          [ "${{ steps.presets.outputs.build_a }}" = "1" ] && PRESETS="A"
+          [ "${{ steps.presets.outputs.build_b }}" = "1" ] && PRESETS="${PRESETS:+${PRESETS} }B"
           [ -n "$PRESETS" ] || { echo "✗ 未解析出构建档位"; exit 1; }
           for P in $PRESETS; do
             case "$P" in
               A) FPK="$(ls packaging/fnOS/dist/hermes-desktop-*online.fpk 2>/dev/null | awk 'NR==1')" ;;
-              B) FPK="$(ls packaging/fnOS/dist/hermes-desktop-*presetB.fpk 2>/dev/null | awk 'NR==1')" ;;
+              B) FPK="$(ls packaging/fnOS/dist/hermes-desktop-*preset.fpk 2>/dev/null | awk 'NR==1')" ;;
             esac
             [ -n "$FPK" ] && [ -f "$FPK" ] || { echo "✗ 档位 $P 缺少产物"; exit 1; }
             echo "=== 校验档位 $P: $FPK ($(du -h "$FPK" | cut -f1)) ==="
@@ -277,7 +288,7 @@ jobs:
       # 下载后还得先解压再靠文件名区分（实机 2026-11-06 反馈"看着像被覆盖了"）。
       # 分开后 Actions 页面直接两条记录，各自独立下载。
       - name: Upload artifact (online)
-        if: contains(steps.presets.outputs.do, 'A')
+        if: steps.presets.outputs.build_a == '1'
         uses: actions/upload-artifact@v4
         with:
           name: hermes-${{ steps.ver.outputs.version }}-online
@@ -286,11 +297,11 @@ jobs:
           if-no-files-found: error
 
       - name: Upload artifact (preset B)
-        if: contains(steps.presets.outputs.do, 'B')
+        if: steps.presets.outputs.build_b == '1'
         uses: actions/upload-artifact@v4
         with:
-          name: hermes-${{ steps.ver.outputs.version }}-presetB
-          path: packaging/fnOS/dist/hermes-desktop-*presetB.fpk
+          name: hermes-${{ steps.ver.outputs.version }}-preset
+          path: packaging/fnOS/dist/hermes-desktop-*preset.fpk
           retention-days: 30
           if-no-files-found: error
 
@@ -308,7 +319,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      # 两个档位是各自独立的 artifact（online / presetB），分别下载到不同目录，
+      # 两个档位是各自独立的 artifact（online / preset），分别下载到不同目录，
       # 避免同名冲突，也避免下面再靠 find 猜哪个是哪个。
       - name: Download fpk artifacts
         uses: actions/download-artifact@v4
@@ -325,18 +336,18 @@ jobs:
           # 按后缀明确取用，不靠 find 的返回顺序（原先 head -n 1 可能取到 B 版，
           # 导致 161MB 的预置包被当成"默认下载"）。
           ONLINE="$(find dist -type f -name 'hermes-desktop-*-online.fpk' | awk 'NR==1' || true)"
-          PRESETB="$(find dist -type f -name 'hermes-desktop-*-presetB.fpk' | awk 'NR==1' || true)"
+          PRESET_FPK="$(find dist -type f -name 'hermes-desktop-*-preset.fpk' | awk 'NR==1' || true)"
           echo "online=[${ONLINE}]"
-          echo "presetB=[${PRESETB}]"
-          [ -n "$ONLINE" ] || [ -n "$PRESETB" ] || { echo "✗ 未找到任何 fpk"; find dist -maxdepth 4; exit 1; }
+          echo "preset=[${PRESET_FPK}]"
+          [ -n "$ONLINE" ] || [ -n "$PRESET_FPK" ] || { echo "✗ 未找到任何 fpk"; find dist -maxdepth 4; exit 1; }
 
           # 主资产优先在线版（体积小、通用）；只有 B 时退回 B。
-          MAIN="${ONLINE:-$PRESETB}"
+          MAIN="${ONLINE:-$PRESET_FPK}"
           cp -f "$MAIN" "release/$(basename "$MAIN")"
           echo "fpk_path=release/$(basename "$MAIN")" >> "$GITHUB_ENV"
-          if [ -n "$PRESETB" ] && [ "$PRESETB" != "$MAIN" ]; then
-            cp -f "$PRESETB" "release/$(basename "$PRESETB")"
-            echo "presetb_path=release/$(basename "$PRESETB")" >> "$GITHUB_ENV"
+          if [ -n "$PRESET_FPK" ] && [ "$PRESET_FPK" != "$MAIN" ]; then
+            cp -f "$PRESET_FPK" "release/$(basename "$PRESET_FPK")"
+            echo "presetb_path=release/$(basename "$PRESET_FPK")" >> "$GITHUB_ENV"
           else
             echo "presetb_path=" >> "$GITHUB_ENV"
           fi
@@ -370,11 +381,13 @@ jobs:
 
           FPK="${fpk_path:?}"; BASENAME="$(basename "$FPK")"
           SUM="$(sha256sum "$FPK" | awk '{print $1}')"
-          # 第二个档位（presetB）的 sha256，发布说明里一并给出，方便下载后校验。
-          SUM_B=""; SUMS="${SUM}  ${BASENAME}"
+          # 第二个档位（-preset）的 sha256，发布说明里一并给出，方便下载后校验。
+          MB_A="$(du -m "$FPK" | cut -f1)"
+          SUM_B=""; MB_B=""; SUMS="${SUM}  ${BASENAME}"
           if [ -n "${presetb_path:-}" ] && [ "${presetb_path}" != "$FPK" ]; then
             SUM_B="$(sha256sum "${presetb_path}" | awk '{print $1}')"
             BASENAME_B="$(basename "${presetb_path}")"
+            MB_B="$(du -m "${presetb_path}" | cut -f1)"
             SUMS="${SUMS}
           ${SUM_B}  ${BASENAME_B}"
           fi
@@ -412,13 +425,14 @@ jobs:
 
           | 档位 | 文件 | 体积 | 安装时还要下载 | 适合 |
           |---|---|---|---|---|
-          | **在线版** | \`${BASENAME}\` | ~25 MB | ~900 MB | 网络好、想少占 NAS 空间 |
-          | **预置版** | \`${BASENAME_B:-（本次未构建）}\` | ~111 MB | ~60 MB | 网络差/要代理、想装得快 |
+          | **在线版** | \`${BASENAME}\` | ${MB_A} MB | 全部（clone + 依赖 ~900MB） | 网络好、想少占 NAS 空间 |
+          | **预置档** | \`${BASENAME_B:-（本次未构建）}\` | ${MB_B:-?} MB | 只剩没预置的那部分 | 网络差/要代理、想装得快 |
 
-          在线版：源码、Python 运行时、依赖 venv 全部在安装时从网上拉。
-          预置版：多带一份 Python wheel 依赖包（wheelhouse），安装时只 clone 源码（约 60 MB），
-          依赖从本地 wheel 装，不必逐个去 PyPI 下。**两个包都不能离网安装**——
-          源码仍需从 GitHub clone，离线场景请在向导里配置代理或内网镜像。
+          在线版：源码、依赖全部在安装时从网上拉。
+          预置档（文件名带 \`-preset\`）：把安装期要下载的东西预先装进包里，装的时候直接解包用。
+          预置了什么看本次构建的档位（本版本：${{ needs.fpk.outputs.preset_name }}）：
+          \`wheel\`=Python 依赖、\`src\`=源码、\`src+ffmpeg\`=源码+ffmpeg、\`wheel+src\`=依赖+源码、\`full\`=全预置。
+          预置了源码才能不碰 GitHub；只预置依赖则仍需 clone（约 60 MB）。
 
           推荐：日常优先**在线版**；安装卡在下载依赖上时换预置版。
 
