@@ -18,7 +18,7 @@ on:
         required: false
         default: ""
       preset:
-        description: "打包档位：留空=在线版(~4MB)；B=预置 wheelhouse(~55MB，CPython 走应用中心 python314)"
+        description: "打包档位：留空=两档都出；A=仅在线版(~25MB)；B=仅预置 wheelhouse(~111MB，CPython 走应用中心 python314)"
         required: false
         default: ""
       publish_release:
@@ -27,14 +27,27 @@ on:
         required: false
         default: false
 
+# 默认只读；release job 自己声明 contents: write。最小权限，避免 workflow 被注入后能改仓库。
+permissions:
+  contents: read
+
+# 同一分支连续 push 时取消上一轮，省 runner 也避免两轮同时写 dist/。
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   # 构建机必须 Linux：包里分发的是 Linux CPython 与 Linux .so，Windows/macOS 无法执行它们完成依赖安装。
   NODE_VERSION: "26"
+  # node-pty 是上游 Electron 桌面壳的依赖，浏览器版 webapp 不引用它、包里也没有 .node，
+  # 不跳过的话 runner 上每次都要跑一遍 node-gyp/g++ 编译（白烧 20–30 s，且 gyp 偶发失败）。
+  HERMES_SKIP_NATIVE: "1"
 
 jobs:
   fpk:
     name: Build fnOS fpk
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     outputs:
       version: ${{ steps.ver.outputs.version }}
       ref: ${{ steps.ver.outputs.ref }}
@@ -98,8 +111,9 @@ jobs:
       # 不再下载 CPython、不再装依赖（那些改为安装期由 PM 完成）。
       # 注意：**不设**国内镜像 —— Actions runner 在海外，直连最快。
       # 档位说明：
-      #   默认（在线版）  ~4MB，安装期下载 ~900MB
-      #   preset=B（预置）~130MB，安装期下载 ~60MB（源码 clone）
+      #   在线版            ~25MB，安装期下载 ~900MB（源码 clone + Python + venv）
+      #   preset=B（预置）  ~111MB，安装期下载 ~60MB（只剩源码 clone）
+      #   （体积为 v1.0.0 实测值；旧注释里的 ~4MB/~130MB 是 0.22 时代的数字）
       #   tag 构建：A/B 两版都产出，Release 同时挂两个资产
       #   手动触发：用 preset 输入选择（留空=A，B=B）
       #
@@ -220,6 +234,27 @@ jobs:
             fi
           done
 
+      # 版本闸门自检：build.sh 在 .src 版本不符时会 checkout 到 upstream.version，
+      # 但若 upstream.version 被误改/回退，会产出「manifest 标称新版、app.tgz 里却是
+      # 旧源码」的包（2026-12-09 本地踩过一次：标称 1.0.0-1 实为 v0.23.5）。
+      # 这里在 CI 侧独立回读包内 upstream-ref 与 manifest，与本次解析结果比对。
+      - name: Verify packaged upstream ref
+        run: |
+          set -euo pipefail
+          EXPECT_REF="${{ steps.ver.outputs.ref }}"
+          EXPECT_VER="${{ steps.ver.outputs.version }}"
+          shopt -s nullglob
+          files=(packaging/fnOS/dist/*.fpk)
+          [ ${#files[@]} -gt 0 ] || { echo "::error::没有产物"; exit 1; }
+          for f in "${files[@]}"; do
+            GOT_REF="$(tar -xzOf "$f" app.tgz 2>/dev/null | tar -xzO upstream-ref 2>/dev/null | tr -d '[:space:]')"
+            GOT_VER="$(tar -xzOf "$f" manifest 2>/dev/null | grep -E '^version[[:space:]]*=' | head -1 | sed -E 's/.*=[[:space:]]*//; s/[[:space:]]*$//')"
+            echo "$(basename "$f"): upstream-ref=[${GOT_REF:-空}] version=[${GOT_VER:-空}]"
+            [ "$GOT_REF" = "$EXPECT_REF" ] || { echo "::error::$f 源码版本不符：包内 ${GOT_REF:-空} ≠ 期望 ${EXPECT_REF}"; exit 1; }
+            [ "$GOT_VER" = "$EXPECT_VER" ] || { echo "::error::$f 版本不符：包内 ${GOT_VER:-空} ≠ 期望 ${EXPECT_VER}"; exit 1; }
+          done
+          echo "✓ 包内源码版本与解析结果一致"
+
       - name: Verify fpk
         run: |
           set -e
@@ -335,6 +370,14 @@ jobs:
 
           FPK="${fpk_path:?}"; BASENAME="$(basename "$FPK")"
           SUM="$(sha256sum "$FPK" | awk '{print $1}')"
+          # 第二个档位（presetB）的 sha256，发布说明里一并给出，方便下载后校验。
+          SUM_B=""; SUMS="${SUM}  ${BASENAME}"
+          if [ -n "${presetb_path:-}" ] && [ "${presetb_path}" != "$FPK" ]; then
+            SUM_B="$(sha256sum "${presetb_path}" | awk '{print $1}')"
+            BASENAME_B="$(basename "${presetb_path}")"
+            SUMS="${SUMS}
+          ${SUM_B}  ${BASENAME_B}"
+          fi
           NOTES="$(mktemp)"
           # ⚠ 管道里不能用 `| head`：它读够就退出，上游还在写 → SIGPIPE，
           #   在 set -o pipefail 下整条命令替换返回非零，set -e 直接终止发布
@@ -357,11 +400,41 @@ jobs:
           - 上游 ref: \`${UPSTREAM_REF}\`
           - 运行环境: 安装期由上游 PM 创建真实 venv（Python 版本跟随上游 pm/lock.json）
           - 构建: Actions run ${GITHUB_RUN_ID}
-          - \`${BASENAME}\` sha256: \`${SUM}\`
+
+          ### 下载哪个包？
+
+          同一版本提供**两个档位**，功能完全一致，区别只在「多少东西随包带、多少东西装的时候下」：
+
+          | 档位 | 文件 | 体积 | 安装时还要下载 | 适合 |
+          |---|---|---|---|---|
+          | **在线版** | \`${BASENAME}\` | ~25 MB | ~900 MB | 网络好、想少占 NAS 空间 |
+          | **预置版** | \`${BASENAME_B:-（本次未构建）}\` | ~111 MB | ~60 MB | 网络差/要代理、想装得快 |
+
+          在线版：源码、Python 运行时、依赖 venv 全部在安装时从网上拉。
+          预置版：多带一份 Python wheel 依赖包（wheelhouse），安装时只 clone 源码（约 60 MB），
+          依赖从本地 wheel 装，不必逐个去 PyPI 下。**两个包都不能离网安装**——
+          源码仍需从 GitHub clone，离线场景请在向导里配置代理或内网镜像。
+
+          推荐：日常优先**在线版**；安装卡在下载依赖上时换预置版。
+
+          ### 校验
+
+          \`\`\`
+          ${SUMS}
+          \`\`\`
 
           ### 安装
-          应用中心 → 手动安装 → 选择 \`${BASENAME}\`。**首次安装需联网**下载源码与依赖
-          （约 900 MB；网络受限请在向导里填代理），耗时 1–5 分钟。
+          应用中心 → 手动安装 → 选择上表任一 \`.fpk\`。首次安装需联网（网络受限请在向导里填代理），
+          耗时 1–5 分钟。
+
+          ### 版本号怎么读
+          本版本号 \`${VERSION}\`：
+
+          - 前半 = **跟随的上游正式版**（\`${UPSTREAM_REF}\`）
+          - 后半 \`-1\` = **本打包层的修订号**：上游没变、只是打包脚本或依赖修了缺陷时递增
+            （\`-1 → -2 → -3\`），应用中心据此判定为「升级」，可直接覆盖安装，不必卸载重装。
+
+          上游发了新版本时，修订号归位。
 
           ### 在线更新
           安装后可用上游原生 \`hermes update\` 跟随上游新版本（源码带 .git），
