@@ -264,7 +264,7 @@ gitify_fetch() {
              && git init -q \
              && git config gc.auto 0 \
              && git remote add origin "${u}" \
-             && git -c http.lowSpeedLimit=32768 -c http.lowSpeedTime=10 \
+             && nice -n 10 git -c http.lowSpeedLimit=32768 -c http.lowSpeedTime=5 \
                   fetch --depth 1 origin "refs/tags/${HERMES_REF}:refs/tags/${HERMES_REF}" ) >> "${LOG}" 2>&1; then
             GIT_FETCH_STATUS="ok"; return 0
         fi
@@ -294,9 +294,11 @@ gitify_checkout() {
                 gitify_src_offline
             fi
             return 0 ;;
-        *)  log "⚠ 无法从上游取到 tag ${HERMES_REF}（网络不可用），退化为本地提交"
-            log "  后果：hermes update 无法 fast-forward（无共同祖先），需重装 fpk 才能升级"
-            gitify_src_offline ;;
+        *)  ### fetch 全失败时，原来会 `git add -A && git commit` 造一个本地仓库兜底。
+            ### 实测那一步要 16s（9000+ 文件），而它的唯一作用是给界面显示个版本号 ——
+            ### hermes update 在两条路上都不可用。所以直接不建，只留日志。
+            log "⚠ 三个源都取不到 tag ${HERMES_REF}（网络不可用）"
+            log "  本次不建 .git：应用内 hermes update 不可用，升级请重装 fpk" ;;
     esac
 }
 
@@ -584,7 +586,7 @@ extract_wheelhouse() {
     if [ ! -d "${_wh}" ] && [ -f "${APP_DIR}/runtime/wheelhouse.tar.xz" ]; then
         local _t0; _t0=$(date +%s)
         mkdir -p "${_wh}"
-        tar -xf "${APP_DIR}/runtime/wheelhouse.tar.xz" --use-compress-program='xz -d -T0' -C "${DATA_DIR}" \
+        nice -n 5 tar -xf "${APP_DIR}/runtime/wheelhouse.tar.xz" --use-compress-program='xz -d -T1' -C "${DATA_DIR}" \
             && log "✓ 预置 wheelhouse 已解出（$(( $(date +%s) - _t0 ))s，$(ls "${_wh}" 2>/dev/null | wc -l) 个 wheel）" \
             || log "⚠ wheelhouse 解包失败：本次退回联网下载"
     fi
@@ -930,7 +932,7 @@ seed_preset_tools() {
             fi
             tmp="$(mktemp -d)"
             case "${tarball}" in
-                *.tar.xz) tar --use-compress-program='xz -d -T0' -xf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1 \
+                *.tar.xz) nice -n 5 tar --use-compress-program='xz -d -T1' -xf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1 \
                               || { log "⚠ ${name} 解包失败（回落联网）"; rm -rf "${tmp}"; exit 0; } ;;
                 *)        tar -xzf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1 \
                               || { log "⚠ ${name} 解包失败（回落联网）"; rm -rf "${tmp}"; exit 0; } ;;
@@ -952,6 +954,9 @@ seed_preset_tools() {
             log "✓ ${name} ${ver} → tools/${entry}"
         ) &
         _pids+=("$!")
+        ### 并发上限 2：这台机器 4 核，之前 6 个 xz -T0 同时跑（24 线程/4 核）把
+        ### CPU 打到 100%、连 auto_thumbnailer 一起拖慢，反而更慢。
+        while [ "$(jobs -rp | wc -l)" -ge 2 ]; do wait -n 2>/dev/null || true; done
     done
     local _p
     for _p in "${_pids[@]}"; do wait "${_p}" 2>/dev/null || true; done
