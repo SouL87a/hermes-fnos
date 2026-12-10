@@ -424,8 +424,25 @@ except Exception as exc:
         f"  port: {port}\n"
         '  public_url: ""\n'
     )
+    # 界面语言默认中文（与 ruamel 分支一致）：display 段里已有 language 就尊重原值
+    lines = text.splitlines()
+    _start = next((i for i, l in enumerate(lines) if l.rstrip() == "display:"), None)
+    if _start is None:
+        text = text.rstrip("\n") + "\ndisplay:\n  language: zh\n"
+    else:
+        _found = False
+        _j = _start + 1
+        while _j < len(lines) and (lines[_j].startswith((" ", "\t")) or not lines[_j].strip()):
+            if lines[_j].strip().startswith("language:"):
+                _found = True
+                break
+            _j += 1
+        if not _found:
+            lines.insert(_start + 1, "  language: zh")
+            text = "\n".join(lines).rstrip("\n") + "\n"
     with open(cfg_path, "w", encoding="utf-8") as fh:
         fh.write(text)
+    print("display.language: zh（手写兜底分支）")
 PY
 }
 
