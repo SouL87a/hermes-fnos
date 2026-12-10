@@ -47,7 +47,7 @@
       },
       {
         "type": "tips",
-        "helpText": "desktop 端口：http://<NAS地址>:9221；dashboard 端口：http://<NAS地址>:9220。"
+        "helpText": "desktop（Webapp 工作区）端口：http://<NAS地址>:9221；网关端口：http://<NAS地址>:9220（内置旧 Dashboard，上游已弃用）。"
       },
       {
         "type": "radio",
@@ -67,7 +67,7 @@
       {
         "type": "radio",
         "field": "wizard_dash_port_access",
-        "label": "dashboard 端口直连（9220）",
+        "label": "网关端口直连（9220，含旧 Dashboard）",
         "options": [
           {
             "label": "允许（排障用）",
@@ -81,7 +81,7 @@
       },
       {
         "type": "tips",
-        "helpText": "关闭端口后，网关 /app/hermes-desktop 进入的仍是 desktop；dashboard 只有本机可访问。改动后需重启应用生效。"
+        "helpText": "关闭端口后，网关 /app/hermes-desktop 进入的仍是 desktop；9220 只在本机可访问（旧 Dashboard 同此）。改动后需重启应用生效。"
       }
     ]
   },

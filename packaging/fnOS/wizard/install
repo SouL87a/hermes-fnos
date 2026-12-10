@@ -12,7 +12,7 @@
       },
       {
         "type": "tips",
-        "helpText": "首次安装要联网拉取源码与依赖，装完即可离线使用。"
+        "helpText": "@@PRESET_INSTALL_NOTE@@"
       },
       {
         "type": "tips",
@@ -81,11 +81,11 @@
       },
       {
         "type": "tips",
-        "helpText": "dashboard 是管理面板（密钥、日志、用量），排障时用。"
+        "helpText": "9220 是网关端口，内置的旧 Dashboard（上游已标记弃用）也在上面；日常用 desktop，它只在排障时有用。"
       },
       {
         "type": "tips",
-        "helpText": "怎么进 dashboard：打开下面的 dashboard 端口后访问 http://<NAS地址>:9220；关闭时网关只代理 desktop。"
+        "helpText": "怎么进：打开下面的 9220 端口后访问 http://<NAS地址>:9220（旧 Dashboard，建议日常用 desktop）；关闭时网关只代理 desktop。"
       },
       {
         "type": "radio",
@@ -126,7 +126,7 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "【注意】不填代理也能装，但首次安装要下载约 400 MB，通常 10–30 分钟；填了代理一般 3–8 分钟。过程中请不要关闭应用中心页面。"
+        "helpText": "@@PRESET_NETWORK_NOTE@@"
       },
       {
         "type": "tips",

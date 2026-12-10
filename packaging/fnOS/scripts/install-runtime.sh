@@ -1030,11 +1030,14 @@ PY
         fi
     fi
 
-    # ② uv 缓存：纯下载缓存，删了只是下次重下
+    ### ② uv 缓存：只清我们自己用的那个（<data>/.uv-cache，install-runtime 里几次 uv 调用用的）。
+    ### ⚠ 不要动 <data>/cache/uv —— 那是 pm 自己算出来的缓存（pm/packages.py:uv_cache_path），
+    ### 留着它，任何一次重建 venv 都从本地铺开、不再下 115 个 wheel（实测冷装 210s 全耗在取包，
+    ### 解包与字节码编译只占 1s 量级）。删掉它等于让每次重装都回到 210s，且只省几百 MB 磁盘。
     local uc="${DATA_DIR}/.uv-cache"
     if [ -d "${uc}" ]; then
         local usz; usz="$(du -sm "${uc}" 2>/dev/null | cut -f1)"
-        rm -rf "${uc:?}" 2>/dev/null && [ "${usz:-0}" -gt 20 ] && log "✂ uv 缓存：释放 ${usz} MB"
+        rm -rf "${uc:?}" 2>/dev/null && [ "${usz:-0}" -gt 20 ] && log "✂ 临时 uv 缓存：释放 ${usz} MB（pm 的缓存 <data>/cache/uv 保留）"
     fi
 
     after="$(du -sm "${DATA_DIR}" 2>/dev/null | cut -f1)"

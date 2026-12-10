@@ -875,6 +875,46 @@ sed -e "s/^version  *=.*/version               = ${VERSION}/" \
 cp -r "${PKG_DIR}/cmd"    "${STAGE}/cmd"
 cp -r "${PKG_DIR}/config" "${STAGE}/config"
 cp -r "${PKG_DIR}/wizard" "${STAGE}/wizard"
+
+### 向导文案按档位生成 —— 不同包实际要下载的东西差一个数量级，
+### 静态文案在预置包里就是错的（用户实测：cn 包只要下 Python 依赖，
+### 向导却写"约 400 MB / 10–30 分钟"）。
+if [ -f "${STAGE}/wizard/install" ]; then
+    _src_note=""; _wh_note=""; _tools_note=""
+    [ "${HERMES_PRESET_SRC:-0}" = "1" ] && _src_note="1"
+    [ "${PRESET:-}" = "B" ] && _wh_note="1"
+    [ "${HERMES_PRESET_TOOLS:-0}" != "0" ] && _tools_note="1"
+
+    if [ -n "${_src_note}${_tools_note}" ] && [ -n "${_wh_note}" ]; then
+        _ins="源码、工具闭包与 Python 依赖都已打在包里，安装基本不联网。装完即可离线使用。"
+        _net="【注意】本包几乎不需要下载，未加代理首次也只要 1–2 分钟。过程中请不要关闭应用中心页面。"
+    elif [ -n "${_src_note}" ] && [ -n "${_tools_note}" ]; then
+        _ins="源码与常用工具（uv / Python / Node / ripgrep / ffmpeg）已打在包里，安装时只需下载 Python 依赖与 npm、pnpm（合计约 130 MB）。装完即可离线使用。"
+        _net="【注意】不填代理也能装：本包已预置源码与工具，实际只下载 Python 依赖约 130 MB。实测未加代理首次约 4–5 分钟、装过一次再装约 1.5 分钟；加代理通常 1–2 分钟。过程中请不要关闭应用中心页面。"
+    elif [ -n "${_src_note}" ] && [ -z "${_tools_note}" ]; then
+        _ins="源码已打在包里，安装时下载工具闭包与 Python 依赖（约 250 MB）。装完即可离线使用。"
+        _net="【注意】不填代理也能装，首次约下载 250 MB，国内环境通常 5–15 分钟；加代理一般 2–5 分钟。过程中请不要关闭应用中心页面。"
+    elif [ -z "${_src_note}" ] && [ -n "${_tools_note}" ]; then
+        _ins="工具闭包已打在包里，安装时下载源码与 Python 依赖（约 140 MB）。装完即可离线使用。"
+        _net="【注意】不填代理也能装，首次约下载 140 MB，国内环境通常 4–10 分钟；加代理一般 1–3 分钟。过程中请不要关闭应用中心页面。"
+    elif [ -n "${_wh_note}" ]; then
+        _ins="Python 依赖已以 wheel 形式打在包里，安装时下载源码与工具闭包（约 190 MB）。装完即可离线使用。"
+        _net="【注意】不填代理也能装，首次约下载 190 MB，国内环境通常 6–15 分钟；加代理一般 2–4 分钟。过程中请不要关闭应用中心页面。"
+    else
+        _ins="首次安装要联网拉取源码、工具与 Python 依赖（合计约 400 MB），装完即可离线使用。"
+        _net="【注意】不填代理也能装，但首次要下载约 400 MB，国内环境通常 10–30 分钟；填了代理一般 3–8 分钟（实测 2 分 40 秒）。过程中请不要关闭应用中心页面。"
+    fi
+    "${STAMP_PY}" - "${STAGE}/wizard/install" "${_ins}" "${_net}" <<'PY'
+import sys
+path, ins, net = sys.argv[1:4]
+text = open(path, encoding="utf-8").read()
+for token, value in (("@@PRESET_INSTALL_NOTE@@", ins), ("@@PRESET_NETWORK_NOTE@@", net)):
+    assert token in text, token
+    text = text.replace(token, value.replace('"', '\\"'))
+open(path, "w", encoding="utf-8").write(text)
+PY
+    echo "[build] 向导文案已按档位生成（src=${HERMES_PRESET_SRC:-0} wheel=${PRESET:-none} tools=${HERMES_PRESET_TOOLS:-0}）"
+fi
 chmod 755 "${STAGE}/cmd/"*
 
 ### 目录权限统一为 755（常规做法，非升级问题修复）。
