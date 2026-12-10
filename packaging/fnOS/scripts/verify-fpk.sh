@@ -261,10 +261,10 @@ else
 
     # ── ② 源码预置（src / src+ffmpeg / wheel+src / full）──
     if [ "${S}" = "1" ]; then
-        if grep -qx -- 'runtime/src.tgz' <<<"${A}"; then
-            ok "档位 ${MODE}：含 runtime/src.tgz（装机不 clone，不碰 GitHub）"
+        if grep -qx -- 'runtime/src.tgz' <<<"${A}" || grep -qx -- 'runtime/src.tar.xz' <<<"${A}"; then
+            ok "档位 ${MODE}：含预置源码（装机不 clone，不碰 GitHub）"
         else
-            fail "档位 ${MODE} 缺少 runtime/src.tgz（该档位声明要预置源码）"
+            fail "档位 ${MODE} 缺少预置源码 src.tgz/src.tar.xz"
         fi
     fi
 
@@ -272,7 +272,7 @@ else
     # pm install 第一步发布 lock 里全部工具；不预置就要联网下 ~272MB（含 ffmpeg）。
     if [ "${T}" = "2" ]; then
         # cn 档只预置「国内网络不友好」的 GitHub 系工具 + ffmpeg；PyPI/node/npm/pnpm 不预置
-        for tf in uv.tar.xz python.tar.xz ripgrep.tar.gz; do
+        for tf in uv.tar.xz python.tar.xz ripgrep.tar.gz node.tar.xz pnpm.tar.xz; do
             if grep -qx -- "runtime/tools/${tf}" <<<"${A}"; then
                 ok "档位 ${MODE}：含 GitHub 系工具 runtime/tools/${tf}"
             else

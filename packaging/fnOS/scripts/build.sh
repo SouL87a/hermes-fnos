@@ -76,7 +76,8 @@ case "${PRESET}" in
     full|all)                     PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 ;;
     offline|离网)                 PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 HERMES_PRESET_TOOLS=1 ;;
     cn|store|国内)                PRESET=""; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 \
-                                    HERMES_PRESET_FFMPEG_TRIM=2 HERMES_PRESET_TOOLS="uv,python,ripgrep" ;;
+                                    HERMES_PRESET_FFMPEG_TRIM=2 HERMES_PRESET_TOOLS="uv,python,ripgrep,node,pnpm"
+                                  PRESET_XZ=1 ;;
     *) echo "✗ 未知档位：${PRESET}；可用 online / wheel / src / src+ffmpeg / wheel+src / full"; exit 1 ;;
 esac
 if [ -n "${PRESET}" ]; then
@@ -917,7 +918,27 @@ if [ "${HERMES_PRESET_SRC:-0}" = "1" ]; then
         --exclude=./website --exclude=./apps --exclude=./contributors \
         --exclude=./.build --exclude=./.dist-webapp-build-* --exclude=./.hermes-web-build.mjs \
         . || { echo "[build] ✗ 源码预置打包失败"; exit 1; }
-    echo "[build] ✓ src.tgz $(du -h "${RT}/src.tgz" | cut -f1)"
+    if [ "${PRESET_XZ:-0}" = "1" ] && [ -f "${RT}/src.tgz" ]; then
+        # 按 commit 缓存：源码不变时不必每次重压（xz -9 要几分钟）
+        _sc="$(git -C "${SRC}" rev-parse HEAD 2>/dev/null || echo none)"
+        _scf="${PKG_DIR}/.cache/src-${_sc}.tar.xz"
+        mkdir -p "${PKG_DIR}/.cache"
+        if [ -f "${_scf}" ]; then
+            cp -f "${_scf}" "${RT}/src.tar.xz"
+            rm -f "${RT}/src.tgz"
+            echo "[build] ✓ src.tar.xz 复用缓存（$(du -h "${RT}/src.tar.xz" | cut -f1)）"
+        else
+            echo "[build]   重压缩源码 src.tgz → src.tar.xz（xz -9 -T0，实测 34.1→25.6MB）…"
+            _T="$(mktemp -d)"
+            tar -xzf "${RT}/src.tgz" -C "${_T}"
+            ( cd "${_T}" && tar -cf "${RT}/src.tar.xz" --use-compress-program='xz -9 -T0' . )
+            rm -rf "${_T}" "${RT}/src.tgz"
+            cp -f "${RT}/src.tar.xz" "${_scf}" 2>/dev/null || true
+            echo "[build] ✓ src.tar.xz $(du -h "${RT}/src.tar.xz" | cut -f1)"
+        fi
+    else
+        echo "[build] ✓ src.tgz $(du -h "${RT}/src.tgz" | cut -f1)"
+    fi
 fi
 
 if [ "${HERMES_PRESET_FFMPEG:-0}" = "1" ]; then
@@ -1028,7 +1049,7 @@ PY
         fi
 
         case "${_n}" in
-            uv|python)
+            uv|python|npm|pnpm)
                 # 重压缩为 xz：只影响落包体积与装机解压耗时，不影响 facts 的
                 # artifacts sha（那是溯源值，按 lock 原样写入）
                 _out="${RT}/tools/${_n}.tar.xz"

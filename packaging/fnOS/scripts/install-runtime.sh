@@ -251,10 +251,10 @@ gitify_src() {
     fi
 
     local fetched=0 u
-    for u in "https://github.com/${REPO}.git" \
-             "${HERMES_GH_MIRROR:+${HERMES_GH_MIRROR%/}/https://github.com/${REPO}.git}" \
-             "https://gh-proxy.com/https://github.com/${REPO}.git" \
-             "https://ghproxy.net/https://github.com/${REPO}.git"; do
+    local -a _urls=("https://github.com/${REPO}.git")
+    [ -n "${HERMES_GH_MIRROR:-}" ] && _urls+=("${HERMES_GH_MIRROR%/}/https://github.com/${REPO}.git")
+    _urls+=("https://gh-proxy.com/https://github.com/${REPO}.git" "https://ghproxy.net/https://github.com/${REPO}.git")
+    for u in "${_urls[@]}"; do
         [ -n "${u}" ] || continue
         # 旧 .git 先挪开（伪造仓库会污染 update，但保留留证）
         if [ -d "${SRC}/.git" ]; then
@@ -267,7 +267,7 @@ gitify_src() {
              && git init -q \
              && git config gc.auto 0 \
              && git remote add origin "${u}" \
-             && git -c http.lowSpeedLimit=20480 -c http.lowSpeedTime=20 fetch --depth 1 origin "refs/tags/${HERMES_REF}:refs/tags/${HERMES_REF}" >> "${LOG}" 2>&1 \
+             && git -c http.lowSpeedLimit=32768 -c http.lowSpeedTime=10 fetch --depth 1 origin "refs/tags/${HERMES_REF}:refs/tags/${HERMES_REF}" >> "${LOG}" 2>&1 \
              && git checkout -f -q --detach "refs/tags/${HERMES_REF}" >> "${LOG}" 2>&1 ); then
             fetched=1
             break
@@ -397,13 +397,19 @@ install_source() {
     mkdir -p "$(dirname "${SRC}")"
 
     ### 档位 B2：包内自带源码 tarball → 完全不联网（实测省 11 分钟）。
+    # 源码预置两种格式：src.tgz（gz）或 src.tar.xz（cn 档用，实测 34.1→25.6MB）
     local preset="${APP_DIR}/runtime/src.tgz"
+    [ -f "${preset}" ] || preset="${APP_DIR}/runtime/src.tar.xz"
     if [ -f "${preset}" ]; then
         log "使用包内预置源码：${preset} ($(du -h "${preset}" | cut -f1))"
         [ -e "${SRC}" ] && { mv "${SRC}" "${SRC}.old-$(date -u +%Y%m%d-%H%M%S)" || die "无法移开旧源码 ${SRC}"; }
         mkdir -p "${SRC}"
-        tar -xzf "${preset}" -C "${SRC}" --strip-components=0 >> "${LOG}" 2>&1 \
-            || die "预置源码解包失败：${preset}"
+        case "${preset}" in
+            *.tar.xz) tar --use-compress-program='xz -d -T0' -xf "${preset}" -C "${SRC}" --strip-components=0 >> "${LOG}" 2>&1 \
+                        || die "预置源码解包失败：${preset}" ;;
+            *)        tar -xzf "${preset}" -C "${SRC}" --strip-components=0 >> "${LOG}" 2>&1 \
+                        || die "预置源码解包失败：${preset}" ;;
+        esac
         echo "${HERMES_REF}" > "${SRC}/.tarball-ref"
         log "✓ 源码就绪（包内预置）"
         gitify_src
@@ -869,8 +875,8 @@ seed_preset_tools() {
     local specs=(
         "uv|uv.tar.xz|none"
         "node|node.tar.xz|bin"
-        "npm|npm.tgz|bin"
-        "pnpm|pnpm.tgz|root"
+        "npm|npm.tar.xz|bin"
+        "pnpm|pnpm.tar.xz|root"
         "python|python.tar.xz|bin"
         "ripgrep|ripgrep.tar.gz|root"
         "ffmpeg|ffmpeg.tar.xz|bin"
@@ -936,8 +942,8 @@ d = json.load(open(p, encoding="utf-8")) if p.is_file() else {"schema": 1}
 pkgs = d.setdefault("packages", {})
 lock = json.load(open(lock_path, encoding="utf-8"))["packages"]
 # 与 build.sh 的包内文件名一一对应
-fname = {"uv": "uv.tar.xz", "node": "node.tar.xz", "npm": "npm.tgz",
-         "pnpm": "pnpm.tgz", "python": "python.tar.xz",
+fname = {"uv": "uv.tar.xz", "node": "node.tar.xz", "npm": "npm.tar.xz",
+         "pnpm": "pnpm.tar.xz", "python": "python.tar.xz",
          "ripgrep": "ripgrep.tar.gz", "ffmpeg": "ffmpeg.tar.xz"}
 envkind = {"uv": "none", "node": "bin", "npm": "bin", "pnpm": "root",
            "python": "bin", "ripgrep": "root", "ffmpeg": "bin"}
