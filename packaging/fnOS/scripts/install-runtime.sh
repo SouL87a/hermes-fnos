@@ -26,6 +26,7 @@ APP_DIR="${2:?缺少 app_dir}"
 MODE="${3:-full}"
 
 SRC="${DATA_DIR}/src"
+PAYLOAD_VENV=0          # 1 = 本次用的是包内预置 venv（跳过 uv sync）
 LOG="${DATA_DIR}/log/install-runtime.log"
 UV_STORE="${DATA_DIR}/tools"
 UV_VER="0.13.5"
@@ -662,6 +663,63 @@ extract_wheelhouse() {
     fi
 }
 
+### ── 预置 venv：装机只解包，不跑 uv sync ────────────────────────────────
+### 为什么：同一台机器、同一 wheelhouse、同一 extras，构建机上 uv sync=11s，
+### 装进飞牛应用后要 240–560s，最坏直接僵死（12 线程全 S、0 读、0 网络、CPU 1.7%）。
+### 目录本身没问题（同用户 dd 560MB/s，3000 空文件 0.17s），慢在 uv 在应用安装
+### 上下文里的 I/O 行为。把环境在打包时装好，装机只剩解包。
+### 布局约定（build.sh 的 venvstage）：tar 成员是 src/venv，stage 前缀写进
+### runtime/venv-build-prefix.txt；解到 ${DATA_DIR} 后把前缀整体改写成真机路径。
+payload_venv_install() {
+    local tb="${APP_DIR}/runtime/venv.tar.xz"
+    local pre="${APP_DIR}/runtime/venv-build-prefix.txt"
+    [ -f "${tb}" ] || return 1
+    if [ ! -f "${pre}" ]; then
+        log "⚠ 预置 venv 缺 venv-build-prefix.txt，回退 pm install"
+        return 1
+    fi
+    local build_prefix dest="${SRC}/venv"
+    build_prefix="$(head -1 "${pre}" | tr -d '\r\n')"
+    [ -n "${build_prefix}" ] || { log "⚠ 预置 venv 前缀为空，回退 pm install"; return 1; }
+    [ -d "${SRC}" ] || { log "⚠ 源码目录不存在，回退 pm install"; return 1; }
+
+    log "解包预置 Python 环境（$(du -h "${tb}" | cut -f1)）→ ${dest} …"
+    local t0=${SECONDS}
+    rm -rf "${dest}"
+    tar --use-compress-program='xz -d -T0' -xf "${tb}" -C "${DATA_DIR}" >> "${LOG}" 2>&1 \
+        || { log "✗ 预置 venv 解包失败（回退 pm install）"; return 1; }
+    ### 1) 文本文件里的绝对路径：pyvenv.cfg、bin/* 脚本、*.pth（editable 安装指向源码）
+    local nfix=0 f
+    while IFS= read -r f; do
+        sed -i "s|${build_prefix}|${DATA_DIR}|g" "$f" 2>/dev/null && nfix=$((nfix+1))
+    done < <(grep -rlI -- "${build_prefix}" "${dest}" 2>/dev/null)
+    ### 2) bin/ 下指向构建机解释器的符号链接（sed 改不了软链）
+    local link tgt
+    while IFS= read -r link; do
+        tgt="$(readlink "${link}" 2>/dev/null)" || continue
+        case "${tgt}" in
+            "${build_prefix}"*) ln -sfn "${DATA_DIR}${tgt#"${build_prefix}"}" "${link}" ;;
+        esac
+    done < <(find "${dest}/bin" -maxdepth 1 -type l 2>/dev/null)
+
+    [ -x "${dest}/bin/python3" ] || { log "✗ 预置 venv 解析后没有可执行 python3（回退）"; return 1; }
+
+    ### 3) 校验：解释器能跑、关键依赖能导入（与 verify() 同口径）
+    if "${dest}/bin/python3" -c 'import fastapi, uvicorn, aiohttp, PIL, cryptography, psutil' \
+            >> "${LOG}" 2>&1; then
+        log "✓ 预置 venv 就绪：$("${dest}/bin/python3" -V 2>&1)，$((SECONDS-t0))s，改写 ${nfix} 个文件"
+        ### 版本戳：包里的 venv.tar.xz 一变（依赖变动/升级），下次安装就会重解
+        sha256sum "${tb}" 2>/dev/null | cut -d' ' -f1 > "${dest}/.payload-stamp" || true
+        PAYLOAD_VENV=1
+        VENV_PY="${dest}/bin/python3"
+        return 0
+    fi
+    log "✗ 预置 venv 关键依赖导入失败（回退 pm install），末尾 5 行："
+    tail -5 "${LOG}" 2>/dev/null | while IFS= read -r _l; do log "  ${_l}"; done
+    rm -rf "${dest}"
+    return 1
+}
+
 pm_install() {
     # extras 以 <data>/enabled-features.json 为准（install_callback 已写好），
     # 环境变量 PM_EXTRAS 可覆盖。避免两处各写一份清单。
@@ -873,6 +931,15 @@ PYDROP
 
 # ── 5. 校验 ──────────────────────────────────────────────────
 verify() {
+    ### 预置 venv 档：没有 facts 的 venv 条目，直接校验源码树里的环境
+    if [ -f "${APP_DIR}/runtime/venv.tar.xz" ] && [ -x "${SRC}/venv/bin/python3" ]; then
+        "${SRC}/venv/bin/python3" -c "import fastapi, uvicorn, aiohttp, PIL, cryptography, psutil" \
+            || die "预置 venv 关键依赖导入失败"
+        log "✓ 校验通过（预置 venv）: ${SRC}/venv"
+        VENV_PY="${SRC}/venv/bin/python3"
+        PAYLOAD_VENV=1
+        return 0
+    fi
     local facts
     facts="$(find "${DATA_DIR}/installs" -maxdepth 2 -name facts.json -type f \
                -not -path '*.disabled-*' 2>/dev/null | head -n 1)"
@@ -925,6 +992,18 @@ pm_env_ok() {
         cur_ver="$(tr -d '[:space:]' < "${SRC}/.tarball-ref" 2>/dev/null || echo '?')"
     fi
     [ "${cur_ver}" = "${HERMES_REF}" ] || return 1
+    ### 预置 venv 档：环境就在源码树里，不依赖 facts.json；能导入就算就绪
+    if [ -f "${APP_DIR}/runtime/venv.tar.xz" ]; then
+        local pv="${SRC}/venv/bin/python3"
+        [ -x "${pv}" ] || return 1
+        ### 包内环境换了（新依赖）→ 现有解包作废，必须重解
+        [ "$(sha256sum "${APP_DIR}/runtime/venv.tar.xz" 2>/dev/null | cut -d' ' -f1)" = \
+          "$(cat "${SRC}/venv/.payload-stamp" 2>/dev/null)" ] || return 1
+        "${pv}" -c 'import fastapi, uvicorn' > /dev/null 2>&1 || return 1
+        PAYLOAD_VENV=1
+        VENV_PY="${pv}"
+        return 0
+    fi
     local boot=""
     boot="$(command -v python3 2>/dev/null)" || return 1
     local want_key
@@ -1223,9 +1302,34 @@ PY
 
 ### pm install 阶段耗时采样：实测同一套包本地复刻只要 12s，装机却 210–362s，
 ### 不采样只能猜。每 15s 记一次 uv 子进程的 CPU/磁盘 IO/连接数。
+### uv 卡住时把"它到底在等什么"直接写进安装日志。
+### 背景（2026-12-10 实测）：uv 有 12 个线程全在 S 状态、CPU 1.7%、收发 0 字节、
+### venv 文件数 10 分钟不涨 —— 不是网络/磁盘/CPU，而是卡在某个等待上。
+### 只有 root（安装脚本就是）能读 /proc/<pid>/stack 和 locks，所以在这里抓。
+dump_uv_stall() {
+    local _u="$1" _why="$2" _t
+    log "  [stall] ${_why}：uv=${_u} 卡住了，抓现场（线程/内核栈/锁/fd）"
+    log "  [stall] threads: $(grep -c '^Threads' "/proc/${_u}/status" 2>/dev/null) $(awk '/^VmRSS/{print $2" "$3}' "/proc/${_u}/status" 2>/dev/null)"
+    for _t in /proc/"${_u}"/task/*; do
+        local _tid; _tid="$(basename "${_t}")"
+        local _st _wc _sc
+        _st="$(awk '{print $3}' "${_t}/stat" 2>/dev/null)"
+        _wc="$(cat "${_t}/wchan" 2>/dev/null)"
+        _sc="$(awk '{print $1}' "${_t}/syscall" 2>/dev/null)"
+        log "  [stall] tid=${_tid} state=${_st} wchan=${_wc:-?} syscall=${_sc:-?}"
+        # 内核栈（需要 root；没有 CONFIG_STACKTRACE 时为空）
+        sed -n '1,6p' "${_t}/stack" 2>/dev/null | while IFS= read -r _l; do log "  [stall]     ${_l}"; done
+    done
+    log "  [stall] 该进程持有的文件锁："
+    grep -E " ${_u} " /proc/locks 2>/dev/null | head -8 | while IFS= read -r _l; do log "  [stall]     ${_l}"; done
+    log "  [stall] 打开的 fd（前 15 个）："
+    ls -l "/proc/${_u}/fd" 2>/dev/null | head -15 | while IFS= read -r _l; do log "  [stall]     ${_l}"; done
+}
+
 pm_install_traced() {
     pm_install & local _pm=$!
-    local _t0=${SECONDS} _u _io _conn
+    local _t0=${SECONDS} _u _io _conn _lastw _stall_n=0 _same=0
+    _lastw=""
     while kill -0 "${_pm}" 2>/dev/null; do
         sleep 15
         kill -0 "${_pm}" 2>/dev/null || break
@@ -1234,6 +1338,19 @@ pm_install_traced() {
             _io="$(awk '/^(read|write)_bytes/{printf "%s=%s ", $1, $2}' "/proc/${_u}/io" 2>/dev/null)"
             _conn="$(ss -tnp 2>/dev/null | grep -c "pid=${_u}," || echo 0)"
             log "  [pm] +$((SECONDS-_t0))s uv=${_u} cpu=$(ps -o pcpu= -p "${_u}" 2>/dev/null | tr -d ' ')% conn=${_conn} ${_io}"
+            ### 连续两次（30s）写字节没变 = 卡住，抓一次现场；之后每 2 分钟再抓一次
+            local _w; _w="$(awk '/^write_bytes/{print $2}' "/proc/${_u}/io" 2>/dev/null)"
+            if [ -n "${_w}" ] && [ "${_w}" = "${_lastw}" ]; then
+                _same=$((_same+1))
+                if [ "${_same}" -ge 2 ] && { [ "${_stall_n}" -eq 0 ] || [ $((SECONDS - _stall_n)) -ge 120 ]; }; then
+                    dump_uv_stall "${_u}" "+$((SECONDS-_t0))s 写字节 ${_same} 个采样没变（${_w}）"
+                    _stall_n=${SECONDS}
+                    _same=0
+                fi
+            else
+                _same=0
+            fi
+            _lastw="${_w}"
         else
             log "  [pm] +$((SECONDS-_t0))s（无 uv 进程，pm 自身阶段）"
         fi
@@ -1278,7 +1395,11 @@ if ! wait "${_seed_pid}"; then
 fi
 wait "${_wh_pid}" 2>/dev/null || true
 wait "${_wd_pid}" 2>/dev/null || true
-pm_install_traced
+if payload_venv_install; then
+    log "✓ 跳过 pm install 的 uv sync（预置环境已就位）"
+else
+    pm_install_traced
+fi
 if [ -n "${_git_pid}" ]; then
     wait "${_git_pid}" 2>/dev/null || true
     GIT_FETCH_STATUS="$(cat "${_gitst}" 2>/dev/null || echo fail)"

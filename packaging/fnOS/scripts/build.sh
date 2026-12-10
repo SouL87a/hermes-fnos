@@ -426,7 +426,10 @@ PY
     echo "[build]   wheelhouse ✓ (${_wh} 个, $(du -sh "${RT}/wheelhouse" | cut -f1))"
     ### 压成单档：wheels 本身是 zip，xz 只省 ~2MB（实测 84→82），但装机一次 tar 解完、
     ### 少 114 个 inode，也不受 fnpack 拍平权限影响。
-    if [ "${PRESET_XZ:-0}" = "1" ] && [ -d "${RT}/wheelhouse" ]; then
+    ### ⚠ 预置 venv 档：wheelhouse 先留在目录里给 venv 构建用，由那段代码用完再删；
+    ###   这里若提前压成 tar 并删目录，后面的 venv 构建就无米下锅（buildCn28 实测）。
+    if [ "${PRESET_XZ:-0}" = "1" ] && [ -d "${RT}/wheelhouse" ] \
+       && [ "${HERMES_PRESET_VENV:-1}" != "1" ]; then
         tar -cf "${RT}/wheelhouse.tar.xz" --use-compress-program='xz -9e -T0' -C "${RT}" wheelhouse
         rm -rf "${RT}/wheelhouse"
         echo "[build]   wheelhouse → wheelhouse.tar.xz $(du -h "${RT}/wheelhouse.tar.xz" | cut -f1)"
@@ -1280,6 +1283,74 @@ for f in "${STAGE}/cmd/main" "${STAGE}"/cmd/*_callback; do
 done
 echo "[build] ✓ 生命周期脚本语法与续行注释检查通过"
 
+    ### ── 预置 venv 负载：把 uv sync 从「装机」搬到「打包」────────────────
+    ### 装机实测（2026-12-10/11，同一台机器、同一 wheelhouse、同一 extras）：
+    ###   构建机上 uv sync = 11s；装进飞牛应用后同一动作 = 240–560s，最坏直接僵死
+    ###   （12 线程全 S、0 读、0 网络、CPU 1.7%）。目录本身没问题：同用户 dd 560MB/s、
+    ###   3000 个空文件 0.17s。慢的是 uv 在应用安装上下文里的 I/O 行为，调参数救不了。
+    ### 因此把环境在打包时装好，装机只解包（实测 213MB 解包 <2s）。
+    ### 包体账：剔掉 wheelhouse(−60MB) + 加 venv.tar.xz(+~42MB) ≈ 仍在 200MB 线内。
+    ### prefix 记录在 runtime/venv-build-prefix.txt，装到真机后一次性改写。
+    if [ "${HERMES_PRESET_VENV:-1}" = "1" ] && [ -d "${RT}/wheelhouse" ]; then
+        _pv_stage="${PKG_DIR}/.cache/venvstage"
+        rm -rf "${_pv_stage}"
+        mkdir -p "${_pv_stage}/tools"
+        _pv_pyfull="$(awk -F '"' '
+            /^[[:space:]]*("[^"]+"[[:space:]]*:[[:space:]]*)?\{/ { path[++depth] = $2; next }
+            /^[[:space:]]*\}[[:space:]]*,?[[:space:]]*$/ { delete path[depth--]; next }
+            path[2] == "packages" && path[3] == "python" && $2 == "version" && depth == 3 { print $4; exit }
+        ' "${SRC}/pm/lock.json")"
+        [ -n "${_pv_pyfull}" ] || { echo "✗ 预置 venv：读不到 pm/lock.json 的 python 版本"; exit 1; }
+        _pv_entry="python-${_pv_pyfull}-linux-x64"
+        echo "[build]   预置 venv：Python ${_pv_pyfull} → ${_pv_stage}/tools/${_pv_entry}"
+        mkdir -p "${_pv_stage}/tools/${_pv_entry}"
+        tar -xf "${RT}/tools/python.tar.xz" --use-compress-program='xz -d -T0' \
+            -C "${_pv_stage}/tools/${_pv_entry}" --strip-components=2 \
+            || { echo "✗ 预置 venv：解包 Python 失败"; exit 1; }
+        ### ⚠ 源码树必须【复制】进 stage 再 sync：editable 安装会把源路径写进
+        ###   site-packages 的 .pth；不复制的话，真机上的 venv 会指回构建机仓库。
+        echo "[build]   预置 venv：复制源码树进 stage（源 ${SRC} 共 $(du -sh "${SRC}" | cut -f1)，只带 Python 侧）"
+        mkdir -p "${_pv_stage}/src"
+        ### 只复制 Python 侧需要的文件：node_modules 1.1GB、.git 180MB、tests/website 等
+        ### 与 editable 安装无关，全带上会让这一步多花几分钟、多占 2GB 磁盘。
+        tar -C "${SRC}" -cf - \
+              --exclude='./node_modules' --exclude='*/node_modules' \
+              --exclude='./.git' --exclude='./.cache' \
+              --exclude='./tests' --exclude='./tests-js' --exclude='./evals' \
+              --exclude='./website' --exclude='./contributors' \
+              --exclude='./.venv' --exclude='./venv' \
+              --exclude='__pycache__' \
+              . 2>/dev/null | tar -C "${_pv_stage}/src" -xf - 2>/dev/null \
+            || { echo "✗ 预置 venv：复制源码失败"; exit 1; }
+        echo "[build]   预置 venv：源码副本 $(du -sh "${_pv_stage}/src" | cut -f1)"
+        _pv_uv="$(command -v uv 2>/dev/null || true)"
+        if [ -z "${_pv_uv}" ] && [ -f "${RT}/tools/uv.tar.xz" ]; then
+            mkdir -p "${_pv_stage}/uvbin"
+            tar -xf "${RT}/tools/uv.tar.xz" --use-compress-program='xz -d -T0' \
+                -C "${_pv_stage}/uvbin" 2>/dev/null || true
+            _pv_uv="$(find "${_pv_stage}/uvbin" -maxdepth 3 -type f -name uv -perm -u+x | head -1)"
+        fi
+        [ -n "${_pv_uv}" ] || { echo "✗ 预置 venv：需要 uv（PATH 上没有，包内也没有）"; exit 1; }
+        _pv_t0=$(date +%s)
+        ( cd "${_pv_stage}/src" && env \
+              UV_PROJECT_ENVIRONMENT="${_pv_stage}/src/venv" \
+              UV_CACHE_DIR="${_pv_stage}/uvcache" \
+              UV_PYTHON_INSTALL_DIR="${_pv_stage}/pythons" \
+              "${_pv_uv}" sync --frozen --all-packages \
+                  --python "${_pv_stage}/tools/${_pv_entry}/bin/python3" \
+                  --no-index --find-links "${RT}/wheelhouse" --no-cache --compile-bytecode \
+                  --extra web --extra messaging --extra mcp --extra computer-use \
+                  --extra vercel --extra uvloop ) 2>&1 | tail -3 | sed 's/^/[build]     /' \
+            || { echo "✗ 预置 venv：uv sync 失败"; exit 1; }
+        _pv_pkgs="$(ls "${_pv_stage}/src/venv/lib/python3.14/site-packages" 2>/dev/null | grep -c dist-info)"
+        echo "[build]   预置 venv ✓ ${_pv_pkgs} 包, $(du -sm "${_pv_stage}/src/venv" | cut -f1)MB, 构建 $(( $(date +%s) - _pv_t0 ))s"
+        [ "${_pv_pkgs}" -gt 90 ] || { echo "✗ 预置 venv：包数异常（${_pv_pkgs}），拒绝出包"; exit 1; }
+        tar -C "${_pv_stage}" -cf - src/venv | xz -6 -T0 > "${RT}/venv.tar.xz" \
+            || { echo "✗ 预置 venv：压缩失败"; exit 1; }
+        echo "${_pv_stage}" > "${RT}/venv-build-prefix.txt"
+        echo "[build]   venv.tar.xz $(du -h "${RT}/venv.tar.xz" | cut -f1)（wheelhouse 不再进包）"
+        rm -rf "${RT}/wheelhouse" "${RT}/wheelhouse.tar.xz"
+    fi
 # ── 8. 打包 ──────────────────────────────────────────────────
 FINAL="${DIST}/hermes-desktop-${VERSION}.fpk"
 rm -f "${FINAL}"
