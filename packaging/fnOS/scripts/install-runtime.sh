@@ -1064,6 +1064,25 @@ PY
     log "安装体积：${before} MB → ${after} MB"
 }
 
+### pm install 阶段耗时采样：实测同一套包本地复刻只要 12s，装机却 210–362s，
+### 不采样只能猜。每 15s 记一次 uv 子进程的 CPU/磁盘 IO/连接数。
+pm_install_traced() {
+    pm_install & local _pm=$!
+    local _t0=${SECONDS} _u _io _conn
+    while kill -0 "${_pm}" 2>/dev/null; do
+        sleep 15
+        kill -0 "${_pm}" 2>/dev/null || break
+        _u="$(pgrep -f 'uv (sync|pip|lock)' 2>/dev/null | head -1)"
+        if [ -n "${_u}" ]; then
+            _io="$(awk '/^(read|write)_bytes/{printf "%s=%s ", $1, $2}' "/proc/${_u}/io" 2>/dev/null)"
+            _conn="$(ss -tnp 2>/dev/null | grep -c "pid=${_u}," || echo 0)"
+            log "  [pm] +$((SECONDS-_t0))s uv=${_u} cpu=$(ps -o pcpu= -p "${_u}" 2>/dev/null | tr -d ' ')% conn=${_conn} ${_io}"
+        else
+            log "  [pm] +$((SECONDS-_t0))s（无 uv 进程，pm 自身阶段）"
+        fi
+    done
+    wait "${_pm}"
+}
 ensure_uv
 ### 源码解包与工具预置互不依赖，让它们并行：
 ###   install_source（只解包，不建 git）→ bootstrap_python（读 lock）→
@@ -1079,7 +1098,7 @@ gitify_src || { wait "${_seed_pid}" 2>/dev/null || true; die "源码 git 仓库�
 if ! wait "${_seed_pid}"; then
     die "工具预置失败（详见上方日志）"
 fi
-pm_install
+pm_install_traced
 trim_install_footprint
 verify
 log "=== 完成 $(date -Is) ==="

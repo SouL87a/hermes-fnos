@@ -390,6 +390,25 @@ if [ "${PRESET}" = "B" ] || [ "${HERMES_PRESET_WHEELS:-0}" = "1" ]; then
     "${PIP_PY}" -m pip "${PIP_ARGS[@]}" 2>&1 | tail -20         || { echo "✗ wheelhouse 下载失败（上方为 pip 输出）"; exit 1; }
     mkdir -p "${WH_CACHE}"; cp -a "${RT}/wheelhouse/." "${WH_CACHE}/" 2>/dev/null || true
     fi
+    ### 构建后端（PEP 517 隔离构建要的，不在 uv.lock 里）：
+    ### pyproject 的 [build-system] requires = ["setuptools==84.1.0","wheel==0.48.0"]。
+    ### 不预置它们，每次装项目本体都要临时去索引抓 → 索引抽风时这一步能空等好几分钟
+    ### （实测某轮冷装 venv 阶段 362s，而同样的包在本地复刻只要 12s）。
+    BOOT_REQ="$("${STAMP_PY}" - "${SRC}/pyproject.toml" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"(?ms)^\[build-system\].*?^requires\s*=\s*\[(.*?)\]", text)
+print(" ".join(x.strip().strip('"\'') for x in (m.group(1).split(",") if m else []) if x.strip()))
+PY
+)"
+    if [ -n "${BOOT_REQ}" ]; then
+        echo "[build]   构建后端 → ${BOOT_REQ}"
+        # shellcheck disable=SC2086
+        # PIP_PY 只在「真去下载」的分支里设置；复用缓存时没它 → 用 STAMP_PY 兜底
+        _bpip="${PIP_PY:-${STAMP_PY:-python3}}"
+        "${_bpip}" -m pip --version > /dev/null 2>&1 || "${_bpip}" -m ensurepip --upgrade >> /dev/null 2>&1 || true
+        "${_bpip}" -m pip download -d "${RT}/wheelhouse" --no-deps --only-binary :all: ${BOOT_REQ} 2>&1 | tail -3 | sed 's/^/[build]     /'
+    fi
     _wh="$(ls "${RT}/wheelhouse" 2>/dev/null | wc -l)"
     echo "[build]   wheelhouse ✓ (${_wh} 个, $(du -sh "${RT}/wheelhouse" | cut -f1))"
     ### 压成单档：wheels 本身是 zip，xz 只省 ~2MB（实测 84→82），但装机一次 tar 解完、
