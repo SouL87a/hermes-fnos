@@ -296,8 +296,9 @@ gitify_checkout() {
             return 0 ;;
         skip|"")
             # 已有同源 .git（升级安装 / 之前补过）→ 不动它，update 仍可用
-            if [ -f "${SRC}/.git/.hermes-upstream-sync" ]; then
-                log "· 已有上游同源的 .git，跳过拉取（hermes update 可用）"
+            if [ -d "${SRC}/.git" ]; then
+                # online 档是 clone 下来的源码，天生带 .git；预置档若之前补过也在这里
+                log "· 源码已有 .git，跳过拉取（hermes update 可用）"
             else
                 log "· 按向导设置未拉取 .git：hermes update 不可用（升级请重装安装包）"
                 log "  需要时随时补：bash ${DATA_DIR}/scripts/fetch-git.sh，成功后再 update"

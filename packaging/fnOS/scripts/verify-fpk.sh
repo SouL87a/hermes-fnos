@@ -104,7 +104,10 @@ fi
 # 上游 < v0.22.6 没有 webapp 能力，此时允许缺失（cmd/main 会自动退回 dashboard）。
 # ⚠ 必须预置：本包的门户默认指向 desktop，没有 bundle 就等于退回 dashboard，
 #   与"默认进 desktop"的需求不符。上游 v0.22.7 已带 webapp，构建期必须产出它。
-if grep -q '^runtime/webapp_dist/index\.html$' <<<"${A}"; then
+if grep -q '^runtime/webapp_dist\.tar\.xz$' <<<"${A}"; then
+    # 预置档（PRESET_XZ）把前端产物压成 tar.xz，装机时解到 <data>/webapp_dist
+    ok "desktop bundle 已预置（runtime/webapp_dist.tar.xz，装机解包）"
+elif grep -q '^runtime/webapp_dist/index\.html$' <<<"${A}"; then
     grep -q '^runtime/webapp_dist/assets/' <<<"${A}" \
         || fail "webapp_dist 缺 assets/（bundle 不完整）"
     ok "desktop bundle 已预置"
