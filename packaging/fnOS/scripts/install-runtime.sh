@@ -233,65 +233,76 @@ ensure_uv() {
 ###   代价：一次 ~40 MB 的 shallow fetch（depth 1 只取一个 commit 的树）。
 ###   好处：commit 与上游一致、describe 正确、update 能 fast-forward。
 ###   网络不可用时退化为伪造提交（保留「能启动」这一最低目标），并明确告警。
-gitify_src() {
-    have git || { log "⚠ 系统没有 git：源码无 .git，hermes update 不可用"; return 0; }
+### ── git 仓库：拆成「只 fetch」（可后台并行）+「checkout」（必须独占工作树）────
+### 为什么：实测直连 GitHub 取 tag 要 34s，占冷装 114s 的三成；而 fetch 只写 .git/，
+### 不碰工作树，完全可以和 pm install（52s）重叠。checkout 会 -f 重写工作树，必须等 pm 完。
+GIT_FETCH_STATUS=""
 
-    ### 判定「仓库是否已与上游同源」只能靠我们自己写的标记 —— 不能靠 tag 是否存在：
-    ###   伪造提交也会建同名 tag，光看 refs/tags/X 会把伪造仓库误判成好的。
-    local mark="${SRC}/.git/.hermes-upstream-sync"
+gitify_fetch() {
+    # 只做：挪走旧 .git → init → remote add → fetch tag。成功则返回 0，结果放 GIT_FETCH_STATUS
+    have git || { GIT_FETCH_STATUS="nogit"; return 0; }
+    local mark="${SRC}/.git/.hermes-upstream-sync" mref msha
     if [ -f "${mark}" ]; then
-        local mref msha
         mref="$(sed -n 1p "${mark}" 2>/dev/null)"
         msha="$(sed -n 2p "${mark}" 2>/dev/null)"
         if [ "${mref}" = "${HERMES_REF}" ] && [ -n "${msha}" ] \
            && [ "$(git -C "${SRC}" rev-parse HEAD 2>/dev/null)" = "${msha}" ]; then
-            log "✓ 源码已与上游同源（tag ${HERMES_REF}，${msha:0:7}），复用现有 .git"
-            return 0
+            GIT_FETCH_STATUS="already"; return 0
         fi
     fi
 
-    local fetched=0 u
+    local u
     local -a _urls=("https://github.com/${REPO}.git")
     [ -n "${HERMES_GH_MIRROR:-}" ] && _urls+=("${HERMES_GH_MIRROR%/}/https://github.com/${REPO}.git")
     _urls+=("https://gh-proxy.com/https://github.com/${REPO}.git" "https://ghproxy.net/https://github.com/${REPO}.git")
     for u in "${_urls[@]}"; do
         [ -n "${u}" ] || continue
-        # 旧 .git 先挪开（伪造仓库会污染 update，但保留留证）
         if [ -d "${SRC}/.git" ]; then
             mv "${SRC}/.git" "${SRC}/.git.replaced-$(date -u +%Y%m%d-%H%M%S)" 2>/dev/null || rm -rf "${SRC}/.git"
         fi
-        # ⚠ checkout 必须带 -f：预置源码是「解包出来的普通文件」，在新建的空仓库
-        #   看来全是 untracked；不加 -f 会报 "untracked working tree files would be
-        #   overwritten by checkout" 直接中止（2026-12-09 实测踩到）。
         if ( cd "${SRC}" \
              && git init -q \
              && git config gc.auto 0 \
              && git remote add origin "${u}" \
-             && git -c http.lowSpeedLimit=32768 -c http.lowSpeedTime=10 fetch --depth 1 origin "refs/tags/${HERMES_REF}:refs/tags/${HERMES_REF}" >> "${LOG}" 2>&1 \
-             && git checkout -f -q --detach "refs/tags/${HERMES_REF}" >> "${LOG}" 2>&1 ); then
-            fetched=1
-            break
+             && git -c http.lowSpeedLimit=32768 -c http.lowSpeedTime=10 \
+                  fetch --depth 1 origin "refs/tags/${HERMES_REF}:refs/tags/${HERMES_REF}" ) >> "${LOG}" 2>&1; then
+            GIT_FETCH_STATUS="ok"; return 0
         fi
         log "  （${u} 取 tag ${HERMES_REF} 失败，换下一个源）"
     done
+    GIT_FETCH_STATUS="fail"
+    return 0
+}
 
-    if [ "${fetched}" = "1" ]; then
-        # origin 固定回上游：镜像只是下载通道，update 必须打官方地址
-        git -C "${SRC}" remote set-url origin "https://github.com/${REPO}.git" 2>/dev/null || true
-        local sha; sha="$(git -C "${SRC}" rev-parse HEAD 2>/dev/null)"
-        printf '%s\n%s\n' "${HERMES_REF}" "${sha}" > "${SRC}/.git/.hermes-upstream-sync" 2>/dev/null || true
-        local _d; _d="$(git -C "${SRC}" describe --tags 2>/dev/null)"
-        if [ "${_d}" = "${HERMES_REF}" ]; then
-            log "✓ 源码已建 git 仓库（与上游同源 ${sha:0:7}，tag ${_d}，hermes update 可用）"
-        else
-            log "⚠ 仓库已建但 describe=${_d:-失败}（期望 ${HERMES_REF}）"
-        fi
-        return 0
-    fi
+gitify_checkout() {
+    case "${GIT_FETCH_STATUS}" in
+        nogit) log "⚠ 系统没有 git：源码无 .git，hermes update 不可用"; return 0 ;;
+        already) log "✓ 源码已与上游同源，复用现有 .git"; return 0 ;;
+        ok)
+            if ( cd "${SRC}" && git checkout -f -q --detach "refs/tags/${HERMES_REF}" ) >> "${LOG}" 2>&1; then
+                git -C "${SRC}" remote set-url origin "https://github.com/${REPO}.git" 2>/dev/null || true
+                local sha; sha="$(git -C "${SRC}" rev-parse HEAD 2>/dev/null)"
+                printf '%s\n%s\n' "${HERMES_REF}" "${sha}" > "${SRC}/.git/.hermes-upstream-sync" 2>/dev/null || true
+                local _d; _d="$(git -C "${SRC}" describe --tags 2>/dev/null)"
+                if [ "${_d}" = "${HERMES_REF}" ]; then
+                    log "✓ 源码已建 git 仓库（与上游同源 ${sha:0:7}，tag ${_d}，hermes update 可用）"
+                else
+                    log "⚠ 仓库已建但 describe=${_d:-失败}（期望 ${HERMES_REF}）"
+                fi
+            else
+                log "⚠ fetch 成功但 checkout 失败 → 退化为本地提交"
+                gitify_src_offline
+            fi
+            return 0 ;;
+        *)  log "⚠ 无法从上游取到 tag ${HERMES_REF}（网络不可用），退化为本地提交"
+            log "  后果：hermes update 无法 fast-forward（无共同祖先），需重装 fpk 才能升级"
+            gitify_src_offline ;;
+    esac
+}
 
-    log "⚠ 无法从上游取到 tag ${HERMES_REF}（网络不可用），退化为本地提交"
-    log "  后果：hermes update 无法 fast-forward（无共同祖先），需重装 fpk 才能升级"
-    gitify_src_offline
+gitify_src() {
+    gitify_fetch
+    gitify_checkout
 }
 
 ### 兜底：网络不可用时建一个本地提交（能启动、面板版本号正确，但 update 不可用）
@@ -1094,11 +1105,19 @@ apply_pm_patch
 [ "${MODE}" = "--source-only" ] && { log "仅源码模式，结束"; exit 0; }
 bootstrap_python
 seed_preset_tools & _seed_pid=$!
-gitify_src || { wait "${_seed_pid}" 2>/dev/null || true; die "源码 git 仓库初始化失败"; }
+### git fetch 与 pm install 并行：fetch 只写 .git/，不碰工作树；
+### checkout 会 -f 重写源码树，必须等 pm 装完再做，否则会和 uv 读文件打架。
+_gitst="${DATA_DIR}/.git-fetch-status"
+rm -f "${_gitst}"
+( gitify_fetch; printf '%s' "${GIT_FETCH_STATUS}" > "${_gitst}" ) & _git_pid=$!
 if ! wait "${_seed_pid}"; then
     die "工具预置失败（详见上方日志）"
 fi
 pm_install_traced
+wait "${_git_pid}" 2>/dev/null || true
+GIT_FETCH_STATUS="$(cat "${_gitst}" 2>/dev/null || echo fail)"
+rm -f "${_gitst}"
+gitify_checkout
 trim_install_footprint
 verify
 log "=== 完成 $(date -Is) ==="
