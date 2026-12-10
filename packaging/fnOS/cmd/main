@@ -386,6 +386,15 @@ try:
     block["port"] = port
     block.setdefault("public_url", "")
     doc["webapp"] = block
+    # 界面语言默认中文：只在【缺失或空】时写入 —— 用户以后在设置里改成英文/日文
+    # 等，下次启动不会被覆盖（本包向导、文案都以中文为主）。
+    disp = doc.get("display")
+    if not hasattr(disp, "get"):
+        disp = {}
+    if not str(disp.get("language") or "").strip():
+        disp["language"] = "zh"
+        doc["display"] = disp
+        print("display.language: zh（默认中文）")
     with open(cfg_path, "w", encoding="utf-8") as fh:
         yaml.dump(doc, fh)
     print(f"webapp: enabled={want} host={host} port={port}")

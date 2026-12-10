@@ -74,7 +74,15 @@ FEATURES_FILE="${TRIM_PKGVAR}/enabled-features.json"
 #   wake-openwakeword 唤醒词（轻量版，仅 pyopen-wakeword）
 # ⚠ 不加 `wake`（25.7 MB，含 sherpa/porcupine/sounddevice）；需要的人可自行 pm install
 #   uvloop（4.1 MB）：事件循环加速，白拿的性能
-FEATURES_BASE='messaging web mcp computer-use vercel wake-openwakeword uvloop'
+### 唤醒词（openWakeWord）改成选装，默认不装。
+### 它只是「Hey Hermes」免手唤醒引擎（numpy + pyopenwakeword ≈ 23 MB），
+### 不装只影响这一项；语音输入（说话转文字）、朗读、对话、定时任务都不受影响。
+### ⚠ 基线里有没有它，决定之后每次 pm sync 重建 venv 时装不装它 —— 所以这里必须同步。
+_WAKE_EXTRA=""
+case "${wizard_wake_word:-false}" in
+    true|True|TRUE|1|on|yes) _WAKE_EXTRA="wake-openwakeword" ;;
+esac
+FEATURES_BASE="messaging web mcp computer-use vercel uvloop${_WAKE_EXTRA:+ ${_WAKE_EXTRA}}"
 if [ ! -f "${FEATURES_FILE}" ]; then
     # ⚠ 必须用 FEATURES_BASE 生成，不能硬编码 —— 两处不一致会悄悄砍掉功能
     #   （实机 2026-11-05：这里写死 web+messaging，导致 MCP 全挂）。
@@ -126,6 +134,12 @@ chown "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "${FEATURES_FILE}" 2>/dev/null || tru
 case "${wizard_install_browser:-false}" in
     true|True|TRUE|1|on|yes) export HERMES_INSTALL_BROWSER=1 ;;
     *)                       export HERMES_INSTALL_BROWSER=0 ;;
+esac
+### 源码版本库（.git）：向导选装页勾选才拉。默认不拉 —— 它只服务应用内
+### `hermes update`，与运行无关，且拉取要 GitHub 通畅（约 40MB / 30s）。
+case "${wizard_fetch_git:-false}" in
+    true|True|TRUE|1|on|yes) export HERMES_FETCH_GIT=1 ;;
+    *)                       export HERMES_FETCH_GIT=0 ;;
 esac
 RUNTIME_SH="${TRIM_APPDEST}/scripts/install-runtime.sh"
 if [ ! -f "${RUNTIME_SH}" ]; then

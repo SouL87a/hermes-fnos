@@ -239,30 +239,80 @@
     ]
   },
   {
-    "stepTitle": "浏览器自动化（可选）",
+    "stepTitle": "可选组件（默认都不装）",
     "items": [
       {
         "type": "tips",
-        "helpText": "本包默认不装 Chromium 和 cua-driver（合计约 400 MB），多数人用不到。"
+        "helpText": "下列组件默认都不装不拉：不影响对话、定时任务、技能、文件等核心功能，装好后也都能补。"
       },
       {
         "type": "tips",
-        "helpText": "需要网页自动化时，二选一：现在勾选，或以后在终端执行 hermes-desktop tools post-setup agent_browser。"
+        "helpText": "浏览器自动化：装 Chromium 与 cua-driver，合计约 400 MB，多数人用不到。"
+      },
+      {
+        "type": "tips",
+        "helpText": "需要时二选一：现在勾选，或以后在终端执行 hermes-desktop tools post-setup agent_browser。"
       },
       {
         "type": "checkbox",
         "field": "wizard_install_browser",
-        "label": "同时安装浏览器自动化（+约 400 MB）",
+        "label": "安装浏览器自动化组件（Chromium + cua-driver，约 400 MB）",
         "options": [
           {
-            "label": "勾选后在安装阶段一并下载",
+            "label": "勾选后一并处理（默认不勾）",
             "value": "true"
           }
         ]
       },
       {
         "type": "tips",
-        "helpText": "不装不影响对话、定时任务、技能等核心功能。"
+        "helpText": "唤醒词（Hey Hermes）：装本地唤醒引擎，约 23 MB（numpy + pyopenwakeword）。"
+      },
+      {
+        "type": "tips",
+        "helpText": "装了：对着麦克风说「Hey Hermes」就能直接起一个新语音会话，识别在本机完成，音频不上传。"
+      },
+      {
+        "type": "tips",
+        "helpText": "不装的影响：只有这一项免手唤醒不可用；语音输入（说话转文字）、朗读、对话、定时任务、技能全部照常。"
+      },
+      {
+        "type": "checkbox",
+        "field": "wizard_wake_word",
+        "label": "安装唤醒词引擎（Hey Hermes 免手唤醒，约 23 MB）",
+        "options": [
+          {
+            "label": "勾选后一并处理（默认不勾）",
+            "value": "true"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "源码版本库（.git）：让应用内的 hermes update 能拉取上游新版本。"
+      },
+      {
+        "type": "tips",
+        "helpText": ".git 只是升级用的元数据，与日常使用无关；不拉也能正常跑，升级时重装安装包即可。"
+      },
+      {
+        "type": "tips",
+        "helpText": "拉取需要能访问 GitHub（约 40 MB，通畅时约 30 秒）；网络不通会失败，不影响安装结果。"
+      },
+      {
+        "type": "checkbox",
+        "field": "wizard_fetch_git",
+        "label": "拉取 .git（启用应用内 hermes update，需要 GitHub 网络）",
+        "options": [
+          {
+            "label": "勾选后一并处理（默认不勾）",
+            "value": "true"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "没勾也没关系：装好后随时可以让 Hermes 在终端执行应用数据目录下的 scripts/fetch-git.sh 补全，成功后再 update 即可用。"
       }
     ]
   }

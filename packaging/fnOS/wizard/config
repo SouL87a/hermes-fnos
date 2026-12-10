@@ -199,15 +199,39 @@
     ]
   },
   {
-    "stepTitle": "浏览器自动化",
+    "stepTitle": "可选组件（补装命令）",
     "items": [
       {
         "type": "tips",
-        "helpText": "本包默认不装 Chromium / cua-driver（约 400 MB）。"
+        "helpText": "这一页只改配置，不负责下载安装；要装组件请用下面的命令（或在对话里让 Hermes 执行）。"
       },
       {
         "type": "tips",
-        "helpText": "需要时在终端执行：hermes-desktop tools post-setup agent_browser（首次约下载 200 MB）。"
+        "helpText": "浏览器自动化（Chromium + cua-driver，约 400 MB）："
+      },
+      {
+        "type": "tips",
+        "helpText": "hermes-desktop tools post-setup agent_browser"
+      },
+      {
+        "type": "tips",
+        "helpText": "唤醒词 Hey Hermes（约 23 MB，联网补装）："
+      },
+      {
+        "type": "tips",
+        "helpText": "bash /vol1/@appdata/hermes-desktop/scripts/install-extra.sh wake-openwakeword"
+      },
+      {
+        "type": "tips",
+        "helpText": "源码 .git（启用应用内 hermes update，约 40 MB，需要 GitHub 网络）："
+      },
+      {
+        "type": "tips",
+        "helpText": "bash /vol1/@appdata/hermes-desktop/scripts/fetch-git.sh"
+      },
+      {
+        "type": "tips",
+        "helpText": "也可以卸载后重装安装包，在向导的「可选组件」页勾选，效果相同。命令输出都在应用数据目录的 log/ 下。"
       }
     ]
   },

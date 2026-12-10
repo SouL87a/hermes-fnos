@@ -264,7 +264,7 @@ gitify_fetch() {
              && git init -q \
              && git config gc.auto 0 \
              && git remote add origin "${u}" \
-             && nice -n 10 git -c http.lowSpeedLimit=32768 -c http.lowSpeedTime=5 \
+             && nice -n 10 timeout 300 git -c http.lowSpeedLimit=10240 -c http.lowSpeedTime=20 \
                   fetch --depth 1 origin "refs/tags/${HERMES_REF}:refs/tags/${HERMES_REF}" ) >> "${LOG}" 2>&1; then
             GIT_FETCH_STATUS="ok"; return 0
         fi
@@ -292,6 +292,15 @@ gitify_checkout() {
             else
                 log "⚠ fetch 成功但 checkout 失败 → 退化为本地提交"
                 gitify_src_offline
+            fi
+            return 0 ;;
+        skip|"")
+            # 已有同源 .git（升级安装 / 之前补过）→ 不动它，update 仍可用
+            if [ -f "${SRC}/.git/.hermes-upstream-sync" ]; then
+                log "· 已有上游同源的 .git，跳过拉取（hermes update 可用）"
+            else
+                log "· 按向导设置未拉取 .git：hermes update 不可用（升级请重装安装包）"
+                log "  需要时随时补：bash ${DATA_DIR}/scripts/fetch-git.sh，成功后再 update"
             fi
             return 0 ;;
         *)  ### fetch 全失败时，原来会 `git add -A && git commit` 造一个本地仓库兜底。
@@ -616,6 +625,15 @@ PY
     # "all" 对我们没意义（会装全量，体积爆炸）
     extras="$(printf '%s' "${extras}" | tr ' ' '\n' | grep -vx 'all' | tr '\n' ' ')"
     extras="${extras% }"
+    ### 唤醒词单独走第二步：包里不再预置它的 wheel（numpy/pyopen_wakeword，23MB），
+    ### 所以【不能】和主安装混在一起 —— 没网时会把整个安装拖失败。
+    ### 这里先摘出来，主安装装完再单独试，失败只丢这一个功能。
+    local _want_wake=0
+    case " ${extras} " in *" wake-openwakeword "*) _want_wake=1 ;; esac
+    if [ "${_want_wake}" = "1" ]; then
+        extras="$(printf '%s' "${extras}" | tr ' ' '\n' | grep -vx 'wake-openwakeword' | tr '\n' ' ')"
+        extras="${extras% }"
+    fi
     log "extras: ${extras}"
     local args=(install)
     local e
@@ -731,6 +749,30 @@ PY
         die "pm install 失败，详见 ${LOG}"
     fi
     log "✓ 依赖环境已就绪"
+    ### 唤醒词（选装）：依赖环境已建好，只补这两个包。联网实测 2–7s；
+    ### 失败就把基线里的 wake-openwakeword 摘掉（否则下次 pm sync 会一直重试它），
+    ### 安装继续 —— 用户只是没有免手唤醒。
+    if [ "${_want_wake:-0}" = "1" ]; then
+        log "唤醒词：单独补装（numpy + pyopen_wakeword）…"
+        local _wake_out="${DATA_DIR}/log/pm-wake.log"
+        if ( cd "${SRC}" || exit 1
+             env "${envs[@]}" "${BOOT_PY}" -m pm.cli install --extra wake-openwakeword
+           ) >> "${_wake_out}" 2>&1; then
+            log "✓ 唤醒词引擎已安装（Hey Hermes 免手唤醒可用）"
+        else
+            log "⚠ 唤醒词没装上（多半是网络），不影响使用 —— 已从功能基线移除"
+            tail -5 "${_wake_out}" 2>/dev/null | while IFS= read -r _l; do log "  ${_l}"; done
+            if [ -f "${DATA_DIR}/enabled-features.json" ] && command -v python3 >/dev/null 2>&1; then
+                python3 - "${DATA_DIR}/enabled-features.json" <<'PYDROP' 2>/dev/null || true
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8-sig"))
+d["extras"] = [e for e in d.get("extras", []) if e != "wake-openwakeword"]
+open(p, "w", encoding="utf-8").write(json.dumps(d, indent=2) + "\n")
+PYDROP
+            fi
+        fi
+    fi
     # 成功后备份已无用（新 facts 已就位），清掉避免堆积
     [ -n "${FACTS_BAK:-}" ] && rm -f "${FACTS_BAK}" 2>/dev/null || true
 
@@ -1122,6 +1164,14 @@ ensure_uv
 ###   → 主线程 gitify_src（浅 fetch + checkout，实测 19s）
 ### 两者原本串行占 38s，并行后约取最大值。
 SKIP_GITIFY=1 install_source
+### 把「事后补 .git」的脚本和上游 ref 放进数据目录：向导默认不拉 .git，
+### 装完后用户/agent 随时可以 `bash <data>/scripts/fetch-git.sh` 补上。
+mkdir -p "${DATA_DIR}/scripts" "${DATA_DIR}/log"
+for _f in fetch-git.sh install-extra.sh; do
+    [ -f "${APP_DIR}/scripts/${_f}" ] && cp -f "${APP_DIR}/scripts/${_f}" "${DATA_DIR}/scripts/${_f}" \
+        && chmod +x "${DATA_DIR}/scripts/${_f}"
+done
+[ -f "${APP_DIR}/upstream-ref" ] && cp -f "${APP_DIR}/upstream-ref" "${DATA_DIR}/upstream-ref"
 apply_pm_patch
 [ "${MODE}" = "--source-only" ] && { log "仅源码模式，结束"; exit 0; }
 bootstrap_python
@@ -1130,7 +1180,13 @@ seed_preset_tools & _seed_pid=$!
 ### checkout 会 -f 重写源码树，必须等 pm 装完再做，否则会和 uv 读文件打架。
 _gitst="${DATA_DIR}/.git-fetch-status"
 rm -f "${_gitst}"
-( gitify_fetch; printf '%s' "${GIT_FETCH_STATUS}" > "${_gitst}" ) & _git_pid=$!
+### .git 默认【不拉】（向导选装页默认不勾）：它唯一作用是让应用内 hermes update
+### 能拉上游增量更新，与运行无关；拉取要 GitHub 通畅（约 40MB / 30s），不通就白等。
+GIT_FETCH_STATUS="skip"
+_git_pid=""
+if [ "${HERMES_FETCH_GIT:-0}" = "1" ]; then
+    ( gitify_fetch; printf '%s' "${GIT_FETCH_STATUS}" > "${_gitst}" ) & _git_pid=$!
+fi
 ### wheelhouse 解包（1-2s）与工具预置、git fetch 并行
 extract_wheelhouse & _wh_pid=$!
 if ! wait "${_seed_pid}"; then
@@ -1138,9 +1194,11 @@ if ! wait "${_seed_pid}"; then
 fi
 wait "${_wh_pid}" 2>/dev/null || true
 pm_install_traced
-wait "${_git_pid}" 2>/dev/null || true
-GIT_FETCH_STATUS="$(cat "${_gitst}" 2>/dev/null || echo fail)"
-rm -f "${_gitst}"
+if [ -n "${_git_pid}" ]; then
+    wait "${_git_pid}" 2>/dev/null || true
+    GIT_FETCH_STATUS="$(cat "${_gitst}" 2>/dev/null || echo fail)"
+    rm -f "${_gitst}"
+fi
 ### checkout 重写源码树（~5s）与 trim（删 wheelhouse/裁 ffmpeg）互不相干 → 并行
 ( gitify_checkout ) & _co_pid=$!
 trim_install_footprint

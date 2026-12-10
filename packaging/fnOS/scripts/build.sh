@@ -409,6 +409,15 @@ PY
         "${_bpip}" -m pip --version > /dev/null 2>&1 || "${_bpip}" -m ensurepip --upgrade >> /dev/null 2>&1 || true
         "${_bpip}" -m pip download -d "${RT}/wheelhouse" --no-deps --only-binary :all: ${BOOT_REQ} 2>&1 | tail -3 | sed 's/^/[build]     /'
     fi
+    ### 唤醒词改成选装：numpy + pyopen_wakeword 这两个 wheel 从包里剔掉（−22.7MB）。
+    ### 依据：装上它们只为 wake-openwakeword 一个 extra 服务（venv 实测 115 包里
+    ### 只有这两个是它带来的，其余 extras 都不需要 numpy）。
+    ### 勾选唤醒词的人装机时现装：实测清华源 2s、官方 PyPI 7s；失败不阻断安装。
+    if [ "${HERMES_DROP_WAKE_WHEELS:-1}" = "1" ] && [ -d "${RT}/wheelhouse" ]; then
+        _b4="$(du -sm "${RT}/wheelhouse" | cut -f1)"
+        rm -f "${RT}/wheelhouse"/numpy-*.whl "${RT}/wheelhouse"/pyopen_wakeword-*.whl
+        echo "[build]   剔除唤醒词 wheel（numpy/pyopen_wakeword）：${_b4}MB → $(du -sm "${RT}/wheelhouse" | cut -f1)MB"
+    fi
     _wh="$(ls "${RT}/wheelhouse" 2>/dev/null | wc -l)"
     echo "[build]   wheelhouse ✓ (${_wh} 个, $(du -sh "${RT}/wheelhouse" | cut -f1))"
     ### 压成单档：wheels 本身是 zip，xz 只省 ~2MB（实测 84→82），但装机一次 tar 解完、
@@ -584,6 +593,25 @@ cp "${HERE}/web-build.mjs" "${RT}/web-build.mjs"
 # 上游据此【永不重建】（见 hermes_cli/webapp.py: packaged_webapp_dist）。
 # ⚠ 上游 v0.22.6 才引入 webapp；老版本源码树没有 apps/desktop/scripts/build-webapp.mjs
 #   → 跳过即可（cmd/main 的 webapp_enabled 也会因此判定为不可用）。
+# ── 4b-0. 默认经典界面（不启用上游的「全新界面 / Portal」）────────────
+# 上游默认走 Portal：导航、侧边栏、对话布局全换，首次打开就是新界面。
+# 本包要求默认经典，但【保留开关】——所以只改持久化默认值 null → false，
+# 用户仍可在 设置 → 外观 里自行开启新界面。
+# （另一种做法是把 apps/shared/src/portal-shell-flag.ts 的
+#  PORTAL_SHELL_RELEASE_ENABLED 改成 false，那是上游的"发补丁不带重构"开关，
+#  会连设置里的开关一起隐藏，这里不用。）
+_pv="${SRC}/apps/desktop/src/store/shell-variant.ts"
+if [ -f "${_pv}" ] && grep -q "hermes\\.desktop\\.agentShell\\.v1', null" "${_pv}"; then
+    sed -i "s/hermes\\.desktop\\.agentShell\\.v1', null/hermes.desktop.agentShell.v1', false/" "${_pv}"
+    if grep -q "hermes\\.desktop\\.agentShell\\.v1', false" "${_pv}"; then
+        echo "[build] UI 默认经典界面 ✓（shell 持久化默认值 null → false，开关仍在）"
+    else
+        echo "✗ UI 默认值改写失败（shell-variant.ts 结构变了）"; exit 1
+    fi
+else
+    echo "[build] ⚠ shell-variant.ts 里没找到默认值 → 沿用上游默认（新界面）"
+fi
+
 if [ -f "${SRC}/apps/desktop/scripts/build-webapp.mjs" ]; then
     if [ "${SKIP_WEB}" = "1" ] && [ -f "${SRC}/apps/desktop/dist-webapp/index.html" ]; then
         echo "[build] --skip-web：复用已有 dist-webapp"
@@ -630,6 +658,10 @@ cp "${HERE}/envfile.sh" "${APP_DIR}/envfile.sh"
 # 运行期安装脚本（uv → 源码 → PM 建 venv 装依赖）
 mkdir -p "${APP_DIR}/scripts"
 cp "${HERE}/install-runtime.sh" "${APP_DIR}/scripts/install-runtime.sh"
+### 事后补装脚本：.git 与 Python extra（安装向导默认都不装，装完可随时补）
+cp "${HERE}/fetch-git.sh" "${APP_DIR}/scripts/fetch-git.sh"
+cp "${HERE}/install-extra.sh" "${APP_DIR}/scripts/install-extra.sh"
+chmod +x "${APP_DIR}/scripts/fetch-git.sh" "${APP_DIR}/scripts/install-extra.sh"
 chmod 755 "${APP_DIR}/scripts/install-runtime.sh"
 # pm 下载调优补丁（install-runtime.sh 的 apply_pm_patch 调用它）
 # 补丁与 helper 放同一目录，helper 会先找同级 pm-download-timeout.patch
