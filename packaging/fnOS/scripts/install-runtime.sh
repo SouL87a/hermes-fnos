@@ -578,6 +578,18 @@ bootstrap_python() {
 }
 
 # ── 4. pm install ────────────────────────────────────────────
+### 解包预置 wheelhouse（1-2s）。独立于 pm，可在工具预置/源码准备期间并行跑。
+extract_wheelhouse() {
+    local _wh="${DATA_DIR}/wheelhouse"
+    if [ ! -d "${_wh}" ] && [ -f "${APP_DIR}/runtime/wheelhouse.tar.xz" ]; then
+        local _t0; _t0=$(date +%s)
+        mkdir -p "${_wh}"
+        tar -xf "${APP_DIR}/runtime/wheelhouse.tar.xz" --use-compress-program='xz -d -T0' -C "${DATA_DIR}" \
+            && log "✓ 预置 wheelhouse 已解出（$(( $(date +%s) - _t0 ))s，$(ls "${_wh}" 2>/dev/null | wc -l) 个 wheel）" \
+            || log "⚠ wheelhouse 解包失败：本次退回联网下载"
+    fi
+}
+
 pm_install() {
     # extras 以 <data>/enabled-features.json 为准（install_callback 已写好），
     # 环境变量 PM_EXTRAS 可覆盖。避免两处各写一份清单。
@@ -646,24 +658,15 @@ PY
     # ⚠ 这只加速「装包」；universal 解析仍可能需要 git（拉 android 的 psutil 元数据）。
     #   用 find-links 而不是 --no-index：lock 里若有 wheelhouse 没有的包（如新插件依赖），
     #   还能回落到网络，不至于直接失败。
-    ### 预置 wheelhouse：包内是 wheelhouse.tar.xz（解一次就够、少 114 个 inode），
-    ### 解到 <data>/wheelhouse 而不是 APP_DIR —— 装完 trim 会删掉，不长期占盘。
+    ### wheelhouse 由主流程提前并行解好（extract_wheelhouse）；这里只负责把路径交给 uv。
     local _wh="${DATA_DIR}/wheelhouse"
-    if [ ! -d "${_wh}" ] && [ -f "${APP_DIR}/runtime/wheelhouse.tar.xz" ]; then
-        local _t0; _t0=$(date +%s)
-        mkdir -p "${_wh}"
-        tar -xf "${APP_DIR}/runtime/wheelhouse.tar.xz" --use-compress-program='xz -d -T0' -C "${DATA_DIR}" \
-            && log "✓ 预置 wheelhouse 已解出（$(( $(date +%s) - _t0 ))s，$(ls "${_wh}" 2>/dev/null | wc -l) 个 wheel）" \
-            || log "⚠ wheelhouse 解包失败：本次退回联网下载"
-    fi
-    if [ -d "${_wh}" ] && [ "$(ls "${_wh}" | wc -l)" -gt 0 ]; then
+    if [ -d "${_wh}" ] && [ "$(ls "${_wh}" 2>/dev/null | wc -l)" -gt 0 ]; then
         envs+=("UV_FIND_LINKS=${_wh}")
         log "预置 wheelhouse: ${_wh} ($(ls "${_wh}" | wc -l) 个) —— uv 优先本地取，装完即删"
     elif [ -d "${APP_DIR}/runtime/wheelhouse" ]; then
         envs+=("UV_FIND_LINKS=${APP_DIR}/runtime/wheelhouse")
         log "预置 wheelhouse: ${APP_DIR}/runtime/wheelhouse ($(ls "${APP_DIR}/runtime/wheelhouse" | wc -l) 个)"
     fi
-
     ### 工具闭包预装（带重试）。
     ### ⚠ 为什么单独先装：`pm install` 的第一步就是发布 lock 里声明的全部工具，
     ###   然后 activate() 检查它们是否在 PATH 上。上游新版本若新增了必需工具
@@ -907,46 +910,53 @@ seed_preset_tools() {
     )
     local spec name fname envkind tarball ver entry tmp inner
     local seeded=()
+    ### 六个工具互相独立 → 并行解包。原来串行 13s（node 5 + python 3 + ffmpeg 4 + npm 1
+    ### + pnpm 3 + ripgrep 1），并行后接近最慢那个（node/pnpm），实测省 6-7s。
+    local _seeddir; _seeddir="$(mktemp -d)"
+    local -a _pids=()
     for spec in "${specs[@]}"; do
         IFS='|' read -r name fname envkind <<<"${spec}"
         tarball="${APP_DIR}/runtime/tools/${fname}"
         [ -f "${tarball}" ] || continue          # 没预置 → 回落到联网下载
-
-        ver="$(env PYTHONPATH="${SRC}" "${BOOT_PY}" -c \
-            "import json;print(json.load(open('${SRC}/pm/lock.json'))['packages']['${name}']['version'])" 2>/dev/null)"
-        [ -n "${ver}" ] || { log "⚠ 读不到 ${name} 版本，跳过预置"; continue; }
-        entry="${name}-${ver}-linux-x64"
-
-        if [ -x "${DATA_DIR}/tools/${entry}/bin/${name}" ] || [ -d "${DATA_DIR}/tools/${entry}" ]; then
-            log "✓ ${name} 已在 ${entry}，跳过预置"
-            seeded+=("${name}")
-            continue
-        fi
-
-        tmp="$(mktemp -d)"
-        case "${tarball}" in
-            # xz 用多线程解压：构建期用 `xz -6 -T0` 压缩成多块，解压实测 4.77s→2.69s（python 261MB）
-            *.tar.xz) tar --use-compress-program='xz -d -T0' -xf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1 || { log "⚠ ${name} 解包失败（回落联网）"; rm -rf "${tmp}"; continue; } ;;
-            *)        tar -xzf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1 || { log "⚠ ${name} 解包失败（回落联网）"; rm -rf "${tmp}"; continue; } ;;
-        esac
-        inner="$(find "${tmp}" -mindepth 1 -maxdepth 1 -type d | head -1)"
-        mkdir -p "${DATA_DIR}/tools"
-        rm -rf "${DATA_DIR}/tools/${entry:?}"
-        mkdir -p "${DATA_DIR}/tools/${entry}"
-        # 统一把「唯一顶层目录的内容」铺进 entry（uv 的 uv-x86_64-…、node 的
-        # node-vX-linux-x64、npm/pnpm 的 package、python 的 python/ 都是这种形态）
-        if [ -n "${inner}" ]; then
-            mv "${inner}"/* "${DATA_DIR}/tools/${entry}/" 2>/dev/null || true
-            mv "${inner}"/.[!.]* "${DATA_DIR}/tools/${entry}/" 2>/dev/null || true
-        else
-            mv "${tmp}"/* "${DATA_DIR}/tools/${entry}/" 2>/dev/null || true
-        fi
-        rm -rf "${tmp}"
-        chmod +x "${DATA_DIR}/tools/${entry}/bin/"* 2>/dev/null || true
-        chmod +x "${DATA_DIR}/tools/${entry}/${name}" 2>/dev/null || true
-        seeded+=("${name}")
-        log "✓ ${name} ${ver} → tools/${entry}"
+        (
+            ver="$(env PYTHONPATH="${SRC}" "${BOOT_PY}" -c \
+                "import json;print(json.load(open('${SRC}/pm/lock.json'))['packages']['${name}']['version'])" 2>/dev/null)"
+            [ -n "${ver}" ] || { log "⚠ 读不到 ${name} 版本，跳过预置"; exit 0; }
+            entry="${name}-${ver}-linux-x64"
+            if [ -d "${DATA_DIR}/tools/${entry}" ]; then
+                log "✓ ${name} 已在 ${entry}，跳过预置"
+                printf '%s\n' "${name}" >> "${_seeddir}/ok"
+                exit 0
+            fi
+            tmp="$(mktemp -d)"
+            case "${tarball}" in
+                *.tar.xz) tar --use-compress-program='xz -d -T0' -xf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1 \
+                              || { log "⚠ ${name} 解包失败（回落联网）"; rm -rf "${tmp}"; exit 0; } ;;
+                *)        tar -xzf "${tarball}" -C "${tmp}" >> "${LOG}" 2>&1 \
+                              || { log "⚠ ${name} 解包失败（回落联网）"; rm -rf "${tmp}"; exit 0; } ;;
+            esac
+            inner="$(find "${tmp}" -mindepth 1 -maxdepth 1 -type d | head -1)"
+            mkdir -p "${DATA_DIR}/tools"
+            rm -rf "${DATA_DIR}/tools/${entry:?}"
+            mkdir -p "${DATA_DIR}/tools/${entry}"
+            if [ -n "${inner}" ]; then
+                mv "${inner}"/* "${DATA_DIR}/tools/${entry}/" 2>/dev/null || true
+                mv "${inner}"/.[!.]* "${DATA_DIR}/tools/${entry}/" 2>/dev/null || true
+            else
+                mv "${tmp}"/* "${DATA_DIR}/tools/${entry}/" 2>/dev/null || true
+            fi
+            rm -rf "${tmp}"
+            chmod +x "${DATA_DIR}/tools/${entry}/bin/"* 2>/dev/null || true
+            chmod +x "${DATA_DIR}/tools/${entry}/${name}" 2>/dev/null || true
+            printf '%s\n' "${name}" >> "${_seeddir}/ok"
+            log "✓ ${name} ${ver} → tools/${entry}"
+        ) &
+        _pids+=("$!")
     done
+    local _p
+    for _p in "${_pids[@]}"; do wait "${_p}" 2>/dev/null || true; done
+    [ -s "${_seeddir}/ok" ] && mapfile -t seeded < "${_seeddir}/ok"
+    rm -rf "${_seeddir}"
     [ "${#seeded[@]}" -gt 0 ] || { log "无预置工具（全部走联网下载）"; return 0; }
 
     local sha key
@@ -1006,7 +1016,10 @@ PY
 ###   删掉 bin/ffmpeg 会被判定为损坏 → 下次启动自动重下 120MB。
 trim_install_footprint() {
     local before after
-    before="$(du -sm "${DATA_DIR}" 2>/dev/null | cut -f1)"
+    ### 全量 du 扫 1.8GB/几万文件要 1-2s，两次就 2-4s；只为打一行日志不值。
+    ### 需要时 HERMES_TRIM_REPORT=1 再扫。
+    local before="" after=""
+    [ "${HERMES_TRIM_REPORT:-0}" = "1" ] && before="$(du -sm "${DATA_DIR}" 2>/dev/null | cut -f1)"
 
     # ① ffmpeg：ffplay（视频播放器，Hermes 零调用）+ doc + man 共 ~160MB
     local ff
@@ -1072,8 +1085,10 @@ PY
         rm -rf "${uc:?}" 2>/dev/null && [ "${usz:-0}" -gt 20 ] && log "✂ 临时 uv 缓存：释放 ${usz} MB（pm 的缓存 <data>/cache/uv 保留）"
     fi
 
-    after="$(du -sm "${DATA_DIR}" 2>/dev/null | cut -f1)"
-    log "安装体积：${before} MB → ${after} MB"
+    [ "${HERMES_TRIM_REPORT:-0}" = "1" ] && after="$(du -sm "${DATA_DIR}" 2>/dev/null | cut -f1)"
+    if [ -n "${before}" ] && [ -n "${after}" ]; then
+        log "安装体积：${before} MB → ${after} MB"
+    fi
 }
 
 ### pm install 阶段耗时采样：实测同一套包本地复刻只要 12s，装机却 210–362s，
@@ -1111,14 +1126,19 @@ seed_preset_tools & _seed_pid=$!
 _gitst="${DATA_DIR}/.git-fetch-status"
 rm -f "${_gitst}"
 ( gitify_fetch; printf '%s' "${GIT_FETCH_STATUS}" > "${_gitst}" ) & _git_pid=$!
+### wheelhouse 解包（1-2s）与工具预置、git fetch 并行
+extract_wheelhouse & _wh_pid=$!
 if ! wait "${_seed_pid}"; then
     die "工具预置失败（详见上方日志）"
 fi
+wait "${_wh_pid}" 2>/dev/null || true
 pm_install_traced
 wait "${_git_pid}" 2>/dev/null || true
 GIT_FETCH_STATUS="$(cat "${_gitst}" 2>/dev/null || echo fail)"
 rm -f "${_gitst}"
-gitify_checkout
+### checkout 重写源码树（~5s）与 trim（删 wheelhouse/裁 ffmpeg）互不相干 → 并行
+( gitify_checkout ) & _co_pid=$!
 trim_install_footprint
+wait "${_co_pid}" 2>/dev/null || true
 verify
 log "=== 完成 $(date -Is) ==="

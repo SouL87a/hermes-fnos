@@ -414,7 +414,7 @@ PY
     ### 压成单档：wheels 本身是 zip，xz 只省 ~2MB（实测 84→82），但装机一次 tar 解完、
     ### 少 114 个 inode，也不受 fnpack 拍平权限影响。
     if [ "${PRESET_XZ:-0}" = "1" ] && [ -d "${RT}/wheelhouse" ]; then
-        tar -cf "${RT}/wheelhouse.tar.xz" --use-compress-program='xz -6 -T0' -C "${RT}" wheelhouse
+        tar -cf "${RT}/wheelhouse.tar.xz" --use-compress-program='xz -9e -T0' -C "${RT}" wheelhouse
         rm -rf "${RT}/wheelhouse"
         echo "[build]   wheelhouse → wheelhouse.tar.xz $(du -h "${RT}/wheelhouse.tar.xz" | cut -f1)"
     fi
@@ -1150,7 +1150,7 @@ PY
                 ###  pnpm: @pnpm/exe 的二进制与 pnpm 的 dist/ 合并进同一个 entry
                 ### 构建期用 make-tool-entries.py 重建这份形状，否则 digest 不符会重下。
                 _out="${RT}/tools/${_n}.tar.xz"
-                _cxz="${_CACHE}/${_n}-entry.tar.xz"
+                _cxz="${_CACHE}/${_n}-entry9e.tar.xz"
                 if [ -f "${_cxz}" ] && [ "${_cxz}" -nt "${_src}" ]; then
                     cp -f "${_cxz}" "${_out}"
                     echo "[build]   ${_n} 复用缓存的 entry 包（$(du -h "${_out}" | cut -f1)）"
@@ -1169,7 +1169,7 @@ PY
                         fi
                         "${STAMP_PY}" "${PKG_DIR}/scripts/make-tool-entries.py" pnpm "${_src}" "${_full}" "${_T}/package"
                     fi
-                    ( cd "${_T}" && tar -cf "${_out}" --use-compress-program='xz -6 -T0' package )
+                    ( cd "${_T}" && tar -cf "${_out}" --use-compress-program='xz -9e -T0' package )
                     rm -rf "${_T}"
                     cp -f "${_out}" "${_cxz}" 2>/dev/null || true
                     echo "[build]   ✓ ${_n} 按 pm 布局重建 → $(du -h "${_out}" | cut -f1)"
@@ -1179,16 +1179,16 @@ PY
                 # 重压缩为 xz：只影响落包体积与装机解压耗时，不影响 facts 的
                 # artifacts sha（那是溯源值，按 lock 原样写入）
                 _out="${RT}/tools/${_n}.tar.xz"
-                _cxz="${_CACHE}/${_n}-strip2.tar.xz"   # strip2：旧缓存没去调试段，不能复用
+                _cxz="${_CACHE}/${_n}-strip3.tar.xz"   # strip3：xz -9e 的缓存，与旧的 -6 区分
                 if [ -f "${_cxz}" ] && [ "${_cxz}" -nt "${_src}" ]; then
                     cp -f "${_cxz}" "${_out}"
                     echo "[build]   ${_n} 复用缓存的 .tar.xz（$(du -h "${_out}" | cut -f1)）"
                 else
-                    echo "[build]   重压缩 ${_n} → ${_n}.tar.xz（xz -6 -T0）…"
+                    echo "[build]   重压缩 ${_n} → ${_n}.tar.xz（xz -9e -T0）…"
                     _T="$(mktemp -d)"
                     tar -xf "${_src}" -C "${_T}"
                     strip_preset_tree "${_T}"
-                    ( cd "${_T}" && tar -cf "${_out}" --use-compress-program='xz -6 -T0' . )
+                    ( cd "${_T}" && tar -cf "${_out}" --use-compress-program='xz -9e -T0' . )
                     rm -rf "${_T}"
                     cp -f "${_out}" "${_cxz}" 2>/dev/null || true
                     _before="$(du -h "${_src}" | cut -f1)"
