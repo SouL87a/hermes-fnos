@@ -977,12 +977,13 @@ for name in names:
     if not (Path(tools) / entry).is_dir():
         print("跳过（目录不存在）:", entry); continue
     a = lock[name]["artifacts"].get("linux-x64") or lock[name]["artifacts"].get("any")
-    if isinstance(a, list):
-        a = a[0]
+    # pnpm 在 lock 里是「两个产物」（exe + 完整包）。只登记第一个时 pm 判定不完整、
+    # 会重新下载——所以全部登记。构建期我们正是按两者合并出的 entry。
+    shas = [x["sha256"] for x in a] if isinstance(a, list) else [a["sha256"]]
     kind = envkind[name]
     env = {} if kind == "none" else {"PATH": ["{{store}}/" + entry + ("" if kind == "root" else "/bin")]}
     pkgs[name] = {
-        "artifacts": [a["sha256"]],
+        "artifacts": shas,
         "digest": tree_digest(Path(tools) / entry),
         "entry": entry,
         "env": env,

@@ -76,7 +76,7 @@ case "${PRESET}" in
     full|all)                     PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 ;;
     offline|离网)                 PRESET="B"; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 HERMES_PRESET_TOOLS=1 ;;
     cn|store|国内)                PRESET=""; export HERMES_PRESET_SRC=1 HERMES_PRESET_FFMPEG=1 \
-                                    HERMES_PRESET_FFMPEG_TRIM=2 HERMES_PRESET_TOOLS="uv,python,ripgrep,node" \
+                                    HERMES_PRESET_FFMPEG_TRIM=2 HERMES_PRESET_TOOLS="uv,python,ripgrep,node,npm,pnpm" \
                                     HERMES_PRESET_WHEELS=1
                                   PRESET_XZ=1 ;;
     *) echo "✗ 未知档位：${PRESET}；可用 online / wheel / src / src+ffmpeg / wheel+src / full"; exit 1 ;;
@@ -1143,7 +1143,39 @@ PY
         fi
 
         case "${_n}" in
-            uv|python|npm|pnpm|node)
+            npm|pnpm)
+                ### 这两个不能直接上传 tarball：pm 装完的布局与上游包结构不同
+                ###  npm : entry/lib/node_modules/npm + entry/bin/{npm,npx} 软链
+                ###        （npm 自己的 node_modules/.bin/* 是安装时生成的）
+                ###  pnpm: @pnpm/exe 的二进制与 pnpm 的 dist/ 合并进同一个 entry
+                ### 构建期用 make-tool-entries.py 重建这份形状，否则 digest 不符会重下。
+                _out="${RT}/tools/${_n}.tar.xz"
+                _cxz="${_CACHE}/${_n}-entry.tar.xz"
+                if [ -f "${_cxz}" ] && [ "${_cxz}" -nt "${_src}" ]; then
+                    cp -f "${_cxz}" "${_out}"
+                    echo "[build]   ${_n} 复用缓存的 entry 包（$(du -h "${_out}" | cut -f1)）"
+                else
+                    _T="$(mktemp -d)"; mkdir -p "${_T}/package"
+                    if [ "${_n}" = "npm" ]; then
+                        "${STAMP_PY}" "${PKG_DIR}/scripts/make-tool-entries.py" npm "${_src}" "${_T}/package"
+                    else
+                        _full="${_CACHE}/pnpm-full.tgz"
+                        if [ ! -f "${_full}" ]; then
+                            echo "[build]   取 pnpm 完整包（dist/）…"
+                            curl -fL --connect-timeout 20 --retry 2 -o "${_full}.part" \
+                                "https://registry.npmjs.org/pnpm/-/pnpm-${_v}.tgz" \
+                                || { rm -f "${_full}.part"; echo "✗ pnpm 完整包下载失败"; exit 1; }
+                            mv "${_full}.part" "${_full}"
+                        fi
+                        "${STAMP_PY}" "${PKG_DIR}/scripts/make-tool-entries.py" pnpm "${_src}" "${_full}" "${_T}/package"
+                    fi
+                    ( cd "${_T}" && tar -cf "${_out}" --use-compress-program='xz -6 -T0' package )
+                    rm -rf "${_T}"
+                    cp -f "${_out}" "${_cxz}" 2>/dev/null || true
+                    echo "[build]   ✓ ${_n} 按 pm 布局重建 → $(du -h "${_out}" | cut -f1)"
+                fi
+                ;;
+            uv|python|node)
                 # 重压缩为 xz：只影响落包体积与装机解压耗时，不影响 facts 的
                 # artifacts sha（那是溯源值，按 lock 原样写入）
                 _out="${RT}/tools/${_n}.tar.xz"
