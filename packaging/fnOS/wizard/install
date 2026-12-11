@@ -4,11 +4,11 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "飞牛原生打包版 Hermes：服务跑在 NAS 上，点桌面图标打开浏览器工作区。"
+        "helpText": "飞牛原生打包版 Hermes：\n服务跑在 NAS 上，点桌面图标即可打开浏览器工作区。"
       },
       {
         "type": "tips",
-        "helpText": "数据都在 NAS 上，会话、技能、工作区全设备共用一份。"
+        "helpText": "数据都在 NAS 上：\n会话、技能、工作区全设备共用一份。"
       },
       {
         "type": "tips",
@@ -16,7 +16,7 @@
       },
       {
         "type": "tips",
-        "helpText": "默认只走飞牛登录态，不额外开放端口。装好后可在「应用设置」改密码、代理和端口。"
+        "helpText": "默认只走飞牛登录态，不额外开放端口。\n装好后可在「应用设置」改密码、代理和端口。"
       }
     ]
   },
@@ -61,16 +61,16 @@
       {
         "type": "tips",
         "helpText": "为什么必填：桌面图标走飞牛网关，任何能登录飞牛的用户都能打开它；没有密码等于把 Agent 的全部能力交给每个飞牛用户。"
-      },
-      {
-        "type": "tips",
-        "helpText": "升级安装也会显示本页，留空不会覆盖已设置的密码。"
       }
     ]
   },
   {
     "stepTitle": "访问方式（端口直连）",
     "items": [
+      {
+        "type": "tips",
+        "helpText": "默认不开放端口直连：桌面图标经飞牛网关进入，只认飞牛登录态。"
+      },
       {
         "type": "radio",
         "field": "wizard_webapp_port_access",
@@ -89,15 +89,11 @@
       },
       {
         "type": "tips",
-        "helpText": "默认不开放端口直连：桌面图标经飞牛网关进入，只认飞牛登录态。"
-      },
-      {
-        "type": "tips",
         "helpText": "desktop（Webapp 工作区）就是本应用的 service_port，端口 9221。"
       },
       {
         "type": "tips",
-        "helpText": "desktop 关闭直连时只绑本机，飞牛网关照常可用；开启后手机/平板可直接访问。"
+        "helpText": "desktop 关闭直连时只绑本机，飞牛网关照常可用；开启后可用地址 http://NAS:9221 访问（手机、平板、电脑均可）。"
       },
       {
         "type": "radio",
