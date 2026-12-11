@@ -1,18 +1,19 @@
 {
-  "data-share": {
-    "shares": [
-      {
-        "name": "hermes-desktop"
-      },
-      {
-        "name": "hermes-desktop/workspace"
-      }
-    ]
-  },
-  "usr-local-linker": {
-    "bin": [
-      "bin/hermes-desktop",
-      "bin/rg"
-    ]
-  }
+    "data-share": {
+        "shares": [
+            {
+                "name": "hermes-desktop"
+            },
+            {
+                "name": "hermes-desktop/workspace"
+            }
+        ]
+    },
+    "usr-local-linker": {
+        "bin": [
+            "bin/hermes-desktop",
+            "bin/hermes",
+            "bin/rg"
+        ]
+    }
 }

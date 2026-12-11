@@ -904,6 +904,17 @@ grep -v '^⚠ install out of sync' "${_err}" >&2 || true
 exit "${_rc}"
 WRAP
 chmod 755 "${APP_DIR}/bin/hermes-desktop"
+### 短命令 `hermes`：usr-local-linker 会把 bin/hermes 也链进 /usr/local/bin。
+### ⚠ 与另一个 hermes 应用（/var/apps/hermes）的 /usr/local/bin/hermes 冲突：
+###   谁后装谁赢。用户已明确选 A（我们的包接管 hermes）。
+### 用相对转发而不是复制整段逻辑：链接后 $0=/usr/local/bin/hermes，
+### dirname 下的 hermes-desktop 同样是指向本包的软链，转发有效。
+cat > "${APP_DIR}/bin/hermes" <<'WRAP'
+#!/bin/bash
+# 短命令入口：转发到同一目录的 hermes-desktop（两者都被 usr-local-linker 链进 PATH）
+exec "$(dirname "$(readlink -f "$0")")/hermes-desktop" "$@"
+WRAP
+chmod 755 "${APP_DIR}/bin/hermes"
 
 # ripgrep：Hermes 的 search_files 工具靠 PATH 上的 `rg`（shutil.which("rg")），
 # 缺它退化成 grep、大仓库搜索变慢。上游 install.sh 默认会装；本包打进 bin/，
@@ -1023,7 +1034,7 @@ chmod 755 "${STAGE}/cmd/"*
 find "${STAGE}" -type d -exec chmod 755 {} \; 2>/dev/null || true
 
 
-# config/resource 里 usr-local-linker 列了 bin/hermes-desktop 与 bin/rg。
+# config/resource 里 usr-local-linker 列了 bin/hermes-desktop、bin/hermes 与 bin/rg。
 # rg 是可选下载（见步骤 5），失败时它不在 app 里 —— 此时把 "bin/rg" 从 resource
 # 摘掉，避免 linker 指向不存在的文件。bin/hermes-desktop 恒存在，不动。
 # python3 在构建机必然可用（build.sh 前置就用它抽 deps.txt/写 stamp）。
