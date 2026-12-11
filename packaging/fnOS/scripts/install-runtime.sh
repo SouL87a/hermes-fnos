@@ -742,20 +742,21 @@ payload_venv_install() {
         ### 让平台回调（cmd/install_callback）、启动器（cmd/main）、gateway-proxy
         ### 都能看到这个环境：它们都读 installs/<key>/facts.json 的
         ### packages.venv.environment，而 pm 要求它必须在 environments/ 之内 ——
-        ### 正是上面的 ${dest}。
         local _state="${genroot%/environments/*}"
         mkdir -p "${_state}" 2>/dev/null || true
-        "${dest}/bin/python3" - "${_state}/facts.json" "${dest}" \
-            "${DATA_DIR}/enabled-features.json" "${HERMES_REF:-}" <<'PYFACTS' >> "${LOG}" 2>&1 || \
-            log "⚠ 写 facts.json 失败（pm/启动器可能找不到环境）"
+        ### facts.json 必须用 pm 自己的 schema：{"schema":1,"packages":{"venv":{stamp,extras,environment}}}
+        ### 旧实现只写 {packages:{venv:{environment,extras,version,source}}}，两个后果（实机 2026-12-11）：
+        ###   1) 缺顶层 "schema" → pm 的 Facts._read(strict=True) 判
+        ###      「cannot read recorded package state: …/facts.json」→ 首启直接退出，
+        ###      平台弹「应用程序启动失败（本地运行异常）」，supervisor 重试一次才起来
+        ###   2) 缺 "stamp" → 即使能读也会判 venv out of sync（可能触发联网重装）
+        ### 这里调 pm 自己的 record_state()，stamp 用 expected_stamp() 算（含 _carried 展开），
+        ### 与 pm.install.venv_is_current() 的判据逐字一致（沙箱实测 current=True）。
+        ( cd "${SRC}" && "${dest}/bin/python3" - "${_state}/facts.json" "${dest}" \
+              "${DATA_DIR}/enabled-features.json" <<'PYFACTS'
 import json, sys
-path, env, feat, ref = sys.argv[1:5]
-try:
-    d = json.load(open(path, encoding="utf-8-sig"))
-    if not isinstance(d, dict):
-        d = {}
-except (OSError, ValueError):
-    d = {}
+from pathlib import Path
+facts_file, env, feat = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 extras = []
 try:
     f = json.load(open(feat, encoding="utf-8-sig"))
@@ -763,13 +764,20 @@ try:
         extras = sorted({str(e) for e in f["extras"] if str(e).strip()})
 except (OSError, ValueError, AttributeError):
     pass
-v = d.setdefault("packages", {}).setdefault("venv", {})
-v["environment"] = env
-v["extras"] = extras
-v["version"] = ref
-v["source"] = "payload"
-json.dump(d, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+from pm.lock import Facts
+from pm.packages import Venv
+from pm.install import _carried, _member_inputs
+src = Path.cwd()
+pkg = Venv(src)
+enabled = sorted(set(_carried(pkg, extras)) | set(extras))
+stamp = pkg.expected_stamp(enabled, **_member_inputs(None))
+Facts(facts_file).record_state("venv", stamp, enabled, environment=env)
+back = json.load(open(facts_file, encoding="utf-8"))
+ok = (back.get("schema") == 1
+      and (back.get("packages", {}).get("venv", {}) or {}).get("stamp") == stamp)
+print(f"facts: {facts_file} | extras: {enabled} | schema+stamp: {'ok' if ok else 'MISMATCH'}")
 PYFACTS
+        ) >> "${LOG}" 2>&1 || log "⚠ 写 facts.json 失败（pm/启动器可能找不到环境）"
         log "✓ facts.json 已登记预置环境 → ${_state}/facts.json"
         PAYLOAD_VENV=1
         VENV_PY="${dest}/bin/python3"
