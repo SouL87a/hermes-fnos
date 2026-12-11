@@ -18,7 +18,7 @@ on:
         required: false
         default: ""
       preset:
-        description: "档位：留空=online+wheel 两档；或单档：online | wheel | src | src+ffmpeg | wheel+src | full（旧名 A/B/B2/B2+F 仍可用）"
+        description: "档位：留空=online+wheel 两档；或单档：online | wheel | src | src+ffmpeg | wheel+src | full | cn（cn=源码+工具+预置venv+slim ffmpeg，装机零下载；旧名 A/B/B2/B2+F 仍可用）"
         required: false
         default: ""
       publish_release:
@@ -44,8 +44,63 @@ env:
   HERMES_SKIP_NATIVE: "1"
 
 jobs:
+  # ── 自建 slim ffmpeg ───────────────────────────────────────────
+  # cn 档要用 8.7MB 的自建版（官方 BtbN 39.6MB）。产物被 .gitignore 排除，
+  # 所以只能在这里编：先查缓存（key=脚本哈希），命中就跳过，8 分钟 → 0。
+  # 单独成 job 而不是塞进 fpk：online 档不需要它，也方便单独重跑。
+  slim-ffmpeg:
+    name: Build slim ffmpeg
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore cached slim ffmpeg
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: packaging/fnOS/.cache/tools/ffmpeg-slim.tar.xz
+          # 脚本或裁剪器一改就重建；两者都是产物内容的决定因素
+          key: slim-ffmpeg-${{ hashFiles('packaging/fnOS/scripts/build-slim-ffmpeg.sh', 'packaging/fnOS/scripts/strip-elf.py') }}
+
+      - name: Build slim ffmpeg
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          mkdir -p packaging/fnOS/.cache/tools
+          # runner 在海外，直连 zig / xiph / sourceforge / GitHub 都通，不设代理
+          bash packaging/fnOS/scripts/build-slim-ffmpeg.sh \
+            --work "${RUNNER_TEMP}/ffbuild" \
+            --out  packaging/fnOS/.cache/tools/ffmpeg-slim.tar.xz
+
+      # 冒烟而不是全量 verify：verify-slim-ffmpeg.sh 要拿官方参照版逐帧对比，
+      # runner 上的 ffmpeg 版本与本地不同（6.x vs 9.x），结论不可移植。
+      - name: Smoke test slim ffmpeg
+        run: |
+          set -euo pipefail
+          D="${RUNNER_TEMP}/slim"; rm -rf "$D"; mkdir -p "$D"
+          tar -xf packaging/fnOS/.cache/tools/ffmpeg-slim.tar.xz -C "$D"
+          B="$(dirname "$(find "$D" -type f -name ffmpeg | head -1)")"
+          [ -x "$B/ffmpeg" ] && [ -x "$B/ffprobe" ] || { echo "::error::缺 ffmpeg/ffprobe"; exit 1; }
+          "$B/ffmpeg" -v error -f lavfi -i "testsrc=size=160x120:rate=10:duration=1" -c:v libx264 -preset ultrafast "$D/t.mp4"
+          "$B/ffmpeg" -v error -i "$D/t.mp4" -acodec libopus -ac 1 -f ogg "$D/t.ogg"
+          "$B/ffmpeg" -v error -i "$D/t.ogg" -f s16le -ac 1 -ar 24000 "$D/t.pcm"
+          "$B/ffprobe" -v error -show_entries format=duration -of default=nw=1:nk=1 "$D/t.ogg"
+          echo "✓ 冒烟通过：$(du -h packaging/fnOS/.cache/tools/ffmpeg-slim.tar.xz | cut -f1)（lavfi→x264→opus→s16le→ffprobe）"
+
+      - name: Upload slim ffmpeg
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-slim
+          path: packaging/fnOS/.cache/tools/ffmpeg-slim.tar.xz
+          retention-days: 30
+          if-no-files-found: error
+
   fpk:
     name: Build fnOS fpk
+    # slim ffmpeg 挂了也不能拖垮 online 档：always() + 下载步骤自带条件
+    needs: [slim-ffmpeg]
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
@@ -54,6 +109,15 @@ jobs:
       preset_name: ${{ steps.presets.outputs.preset_name }}
     steps:
       - uses: actions/checkout@v4
+
+      # cn 档的 build.sh 会自动捡 .cache/tools/ffmpeg-slim.tar.xz；
+      # 没取到就退回官方下载（sha 校验通过，只是包大 31MB），不会构建失败。
+      - name: Fetch slim ffmpeg
+        if: needs.slim-ffmpeg.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-slim
+          path: packaging/fnOS/.cache/tools
 
       - name: Resolve version + upstream ref
         id: ver
@@ -143,7 +207,9 @@ jobs:
             b2f|src+ffmpeg)       BUILD_B=1; PNAME="src+ffmpeg" ;;
             wheel+src|b+src)      BUILD_B=1; PNAME="wheel+src" ;;
             full|all)             BUILD_B=1; PNAME="full" ;;
-            *) echo "::error::未知 preset：${IN}（可用 online / wheel / src / src+ffmpeg / wheel+src / full，或留空）"; exit 1 ;;
+            # cn：源码 + 全部工具（含 slim ffmpeg）+ 预置 venv，装机零下载（推荐实机测试档）
+            cn|store|国内)         BUILD_B=1; PNAME="cn" ;;
+            *) echo "::error::未知 preset：${IN}（可用 online / wheel / src / src+ffmpeg / wheel+src / full / cn，或留空）"; exit 1 ;;
           esac
           { echo "build_a=$BUILD_A"; echo "build_b=$BUILD_B"; echo "preset_name=$PNAME"; } >> "$GITHUB_OUTPUT"
           echo "本次构建：online=$BUILD_A 预置档=$BUILD_B（${PNAME:-—}）"
