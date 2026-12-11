@@ -553,11 +553,16 @@ bootstrap_python() {
     log "PM 需要 Python ${pyver}（来自 pm/lock.json）"
 
     local py=""
-    # ── 优先复用应用中心 Python（manifest 的 install_dep_apps=python314 保证存在）──
-    # 省掉 ~73 MB 下载。只在 major.minor 与 pm/lock.json 完全一致时采用：
-    # Hermes 的 requires-python 是 >=3.11,<3.15，跨 minor 会踩依赖解析不一致。
+    # ── 应用中心 Python（**仅**当包里没有预置 python 时才用，即 online 档）──
+    # 只在 major.minor 与 pm/lock.json 一致时采用：Hermes 的 requires-python 是
+    # >=3.11,<3.15，跨 minor 会踩依赖解析不一致。注意本包 manifest 可能已经
+    # 删掉 install_dep_apps（按档位），所以这里绝不能假设它存在。
     # HERMES_FORCE_DOWNLOAD_PY=1 可强制走自下载（排障用）。
-    if [ "${HERMES_FORCE_DOWNLOAD_PY:-0}" != "1" ]; then
+    ### ⚠ 包内优先：本包 manifest 已按档位删掉 install_dep_apps（build.sh:969），
+    ###   不能再假设 /var/apps/python314 存在。包里有 tools/python.tar.xz 时直接用它，
+    ###   与 pm 的 pin 一致；只有 online 档（不带 python）才回落到应用中心版本。
+    if [ "${HERMES_FORCE_DOWNLOAD_PY:-0}" != "1" ] \
+       && [ ! -f "${APP_DIR}/runtime/tools/python.tar.xz" ]; then
         local appid cand
         appid="python${pyver//./}"
         for cand in "/var/apps/${appid}/target/bin/python3" "/var/apps/${appid}/bin/python3" \

@@ -561,6 +561,12 @@ port_owner() { port_owner_at "${SERVICE_PORT}"; }
 ###   版本随上游 lock 变化且通常过时；放首位会让"v24 优先"形同虚设。
 find_node_bin() {
     local d mj ver
+    ### 包内优先：manifest 按档位删掉了 install_dep_apps=nodejs_v26（build.sh:969），
+    ### 商店 node 不是每个用户都有；包内 tools/node-<pin> 才是与 pm 锁定值一致的
+    ### 那一份（26.12.1），TUI/npx 用它才不会和 pm 的工具闭包错版本。
+    for d in "${DATA_DIR}"/tools/node-*/bin/node; do
+        [ -x "${d}" ] && { printf '%s' "${d}"; return 0; }
+    done
     for mj in 26 24 22; do
         for d in /var/apps/nodejs_v${mj}/target/bin/node \
                  /var/apps/nodejs_v${mj}/bin/node \
@@ -573,12 +579,6 @@ find_node_bin() {
             fi
             printf '%s' "${d}"; return 0
         done
-    done
-    # 兜底 0：PM 工具链自带的 node（<data>/tools/node-<ver>-<plat>/bin/node）
-    #        本包不再声明 install_dep_apps=nodejs_v*，node 由 pm install 随工具闭包
-    #        按 pm/lock.json 落板（版本 + sha256 锁定，x64/arm64 各自对应）。
-    for d in "${DATA_DIR}"/tools/node-*/bin/node; do
-        [ -x "${d}" ] && { printf '%s' "${d}"; return 0; }
     done
     # 兜底：Hermes 托管 node（应用中心没有满足 versions 的版本时才用）。
     [ -x "${DATA_DIR}/node/bin/node" ] && { printf '%s' "${DATA_DIR}/node/bin/node"; return 0; }
