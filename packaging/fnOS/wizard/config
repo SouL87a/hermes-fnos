@@ -3,10 +3,6 @@
     "stepTitle": "面板登录",
     "items": [
       {
-        "type": "tips",
-        "helpText": "修改 Hermes 的登录密码，与飞牛账号无关。"
-      },
-      {
         "type": "text",
         "field": "wizard_auth_user",
         "label": "登录用户名",
@@ -16,10 +12,6 @@
             "message": "1–64 位，仅字母/数字/._@-，或留空不修改"
           }
         ]
-      },
-      {
-        "type": "tips",
-        "helpText": "密码至少 8 位；用户名与密码都填才会更新。"
       },
       {
         "type": "password",
@@ -34,6 +26,14 @@
       },
       {
         "type": "tips",
+        "helpText": "修改 Hermes 的登录密码，与飞牛账号无关。"
+      },
+      {
+        "type": "tips",
+        "helpText": "密码至少 8 位；用户名与密码都填才会更新。"
+      },
+      {
+        "type": "tips",
         "helpText": "改动后需重启本应用生效。"
       }
     ]
@@ -41,14 +41,6 @@
   {
     "stepTitle": "访问方式",
     "items": [
-      {
-        "type": "tips",
-        "helpText": "这里只决定能不能从局域网直连端口；飞牛桌面图标始终可用。"
-      },
-      {
-        "type": "tips",
-        "helpText": "desktop（Webapp 工作区）是本应用的 service_port，端口 9221。"
-      },
       {
         "type": "radio",
         "field": "wizard_webapp_port_access",
@@ -66,11 +58,7 @@
       },
       {
         "type": "tips",
-        "helpText": "Dashboard 是官方已弃用的旧管理面板，端口 9220。"
-      },
-      {
-        "type": "tips",
-        "helpText": "关闭 desktop 直连只绑本机；Dashboard 不启动则完全无监听、不占端口。"
+        "helpText": "desktop（Webapp 工作区）是本应用的 service_port，端口 9221。"
       },
       {
         "type": "radio",
@@ -89,6 +77,18 @@
       },
       {
         "type": "tips",
+        "helpText": "Dashboard 是官方已弃用的旧管理面板，端口 9220。"
+      },
+      {
+        "type": "tips",
+        "helpText": "这里只决定能不能从局域网直连端口；飞牛桌面图标始终可用。"
+      },
+      {
+        "type": "tips",
+        "helpText": "关闭 desktop 直连只绑本机；Dashboard 不启动则完全无监听、不占端口。"
+      },
+      {
+        "type": "tips",
         "helpText": "改动后需重启应用生效。"
       }
     ]
@@ -96,10 +96,6 @@
   {
     "stepTitle": "网络",
     "items": [
-      {
-        "type": "tips",
-        "helpText": "运行期代理：装插件依赖、「检查更新」时用。安装阶段的代理以安装向导填的为准。"
-      },
       {
         "type": "radio",
         "field": "wizard_proxy_on",
@@ -194,6 +190,10 @@
       },
       {
         "type": "tips",
+        "helpText": "运行期代理：装插件依赖、「检查更新」时用。安装阶段的代理以安装向导填的为准。"
+      },
+      {
+        "type": "tips",
         "helpText": "改动后需重启应用生效。"
       }
     ]
@@ -213,10 +213,6 @@
         "type": "tips",
         "helpText": "hermes-desktop tools post-setup agent_browser"
       },
-        {
-          "type": "tips",
-          "helpText": "唤醒词 Hey Hermes：本版已内置本地引擎，无需补装；对着麦克风说「Hey Hermes」即可唤起。"
-        },
       {
         "type": "tips",
         "helpText": "源码 .git（启用应用内 hermes update，约 40 MB，需要 GitHub 网络）："

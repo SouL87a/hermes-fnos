@@ -24,10 +24,6 @@
     "stepTitle": "面板登录密码",
     "items": [
       {
-        "type": "tips",
-        "helpText": "这是 Hermes 自己的登录密码，与飞牛账号无关。"
-      },
-      {
         "type": "text",
         "field": "wizard_auth_user",
         "label": "登录用户名",
@@ -38,10 +34,6 @@
             "message": "1–64 位，仅字母/数字/._@-"
           }
         ]
-      },
-      {
-        "type": "tips",
-        "helpText": "密码至少 8 位，保存在应用数据目录的 .env（600 权限）。"
       },
       {
         "type": "password",
@@ -60,6 +52,14 @@
       },
       {
         "type": "tips",
+        "helpText": "密码至少 8 位，保存在应用数据目录的 .env（600 权限）。"
+      },
+      {
+        "type": "tips",
+        "helpText": "这是 Hermes 自己的登录密码，与飞牛账号无关。"
+      },
+      {
+        "type": "tips",
         "helpText": "为什么必填：桌面图标走飞牛网关，任何能登录飞牛的用户都能打开它；没有密码等于把 Agent 的全部能力交给每个飞牛用户。"
       },
       {
@@ -71,18 +71,6 @@
   {
     "stepTitle": "访问方式（端口直连）",
     "items": [
-      {
-        "type": "tips",
-        "helpText": "默认不开放端口直连：桌面图标经飞牛网关进入，只认飞牛登录态。"
-      },
-      {
-        "type": "tips",
-        "helpText": "desktop（Webapp 工作区）就是本应用的 service_port，端口 9221。"
-      },
-      {
-        "type": "tips",
-        "helpText": "desktop 关闭直连时只绑本机，飞牛网关照常可用；开启后手机/平板可直接访问。"
-      },
       {
         "type": "radio",
         "field": "wizard_webapp_port_access",
@@ -101,11 +89,15 @@
       },
       {
         "type": "tips",
-        "helpText": "Dashboard 是官方已弃用的旧管理面板，端口 9220。"
+        "helpText": "默认不开放端口直连：桌面图标经飞牛网关进入，只认飞牛登录态。"
       },
       {
         "type": "tips",
-        "helpText": "本包默认不启动 Dashboard：不监听、不占端口、不产生常驻进程。"
+        "helpText": "desktop（Webapp 工作区）就是本应用的 service_port，端口 9221。"
+      },
+      {
+        "type": "tips",
+        "helpText": "desktop 关闭直连时只绑本机，飞牛网关照常可用；开启后手机/平板可直接访问。"
       },
       {
         "type": "radio",
@@ -125,6 +117,14 @@
       },
       {
         "type": "tips",
+        "helpText": "Dashboard 是官方已弃用的旧管理面板，端口 9220。"
+      },
+      {
+        "type": "tips",
+        "helpText": "本包默认不启动 Dashboard：不监听、不占端口、不产生常驻进程。"
+      },
+      {
+        "type": "tips",
         "helpText": "日常访问用 desktop：飞牛桌面图标，或开启直连后的 http://NAS:9221。"
       }
     ]
@@ -139,10 +139,6 @@
       {
         "type": "tips",
         "helpText": "安装过程中请不要关闭应用中心页面。"
-      },
-      {
-        "type": "tips",
-        "helpText": "代理（可选）：选协议 → 填「主机:端口」。SOCKS5 已实测全链路可用（uv / git / curl / npm / pnpm 都认），速度取决于代理节点，与协议无关。"
       },
       {
         "type": "radio",
@@ -162,7 +158,7 @@
       },
       {
         "type": "tips",
-        "helpText": "填「主机:端口」，例如 192.168.1.10:7890；留空 = 不使用代理。"
+        "helpText": "代理（可选）：选协议 → 填「主机:端口」。SOCKS5 已实测全链路可用（uv / git / curl / npm / pnpm 都认），速度取决于代理节点，与协议无关。"
       },
       {
         "type": "text",
@@ -178,7 +174,7 @@
       },
       {
         "type": "tips",
-        "helpText": "代理需要认证时填下面两项；不需要就留空。"
+        "helpText": "填「主机:端口」，例如 192.168.1.10:7890；留空 = 不使用代理。"
       },
       {
         "type": "text",
@@ -206,7 +202,7 @@
       },
       {
         "type": "tips",
-        "helpText": "GitHub 加速前缀：例如 https://gh-proxy.com/ 。填了代理就不需要它；留空则自动在四个源之间竞速。"
+        "helpText": "代理需要认证时填上面两项；不需要就留空。"
       },
       {
         "type": "text",
@@ -222,7 +218,7 @@
       },
       {
         "type": "tips",
-        "helpText": "PyPI 源：填了代理会用官方源（更快）；没填代理用清华镜像。留空即默认。"
+        "helpText": "GitHub 加速前缀：例如 https://gh-proxy.com/ 。填了代理就不需要它；留空则自动在四个源之间竞速。"
       },
       {
         "type": "text",
@@ -235,6 +231,10 @@
             "message": "请填索引地址，或留空"
           }
         ]
+      },
+      {
+        "type": "tips",
+        "helpText": "PyPI 源：填了代理会用官方源（更快）；没填代理用清华镜像。留空即默认。"
       }
     ]
   },
