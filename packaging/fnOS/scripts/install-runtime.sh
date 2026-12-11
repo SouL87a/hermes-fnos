@@ -991,6 +991,22 @@ PYDROP
 }
 
 # ── 5. 校验 ──────────────────────────────────────────────────
+### 预编译字节码。
+### gateway 以 PYTHONDONTWRITEBYTECODE=1 启动（cmd/main 的 GW_CMD），运行期不写 .pyc；
+### 不预编译的话，首启要现场编译整棵源码树（实测 ~970 个模块 / 5s+，冷盘更久），
+### 平台启动窗口内 9221 端口没起来 → 弹「应用程序启动失败（本地运行异常）」，
+### 过一会编译完、端口起来，又显示运行中（实机 2026-12-11 现象）。
+### 放安装期做：安装本来就要几分钟，多这 5-10s 无感，首启则立即可用。
+precompile_bytecode() {
+    [ -x "${VENV_PY:-}" ] || return 0
+    [ -d "${SRC}" ] || return 0
+    local _t0 _t1
+    _t0="$(date +%s)"
+    "${VENV_PY}" -m compileall -q -j 0 "${SRC}" >/dev/null 2>&1 || true
+    _t1="$(date +%s)"
+    log "✓ 预编译字节码 $((_t1 - _t0))s（首启不再现编译）"
+}
+
 verify() {
     ### 预置 venv 档：没有 facts 的 venv 条目，直接校验源码树里的环境
     if [ -f "${APP_DIR}/runtime/venv.tar.xz" ]; then
@@ -1545,4 +1561,5 @@ fi
 trim_install_footprint
 wait "${_co_pid}" 2>/dev/null || true
 verify
+precompile_bytecode
 log "=== 完成 $(date -Is) ==="

@@ -34,6 +34,13 @@ done
 [ -n "${WORK}" ] && [ -n "${OUT}" ] || { sed -n '2,20p' "$0"; exit 2; }
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"   # 先固化，脚本后面会 cd
 mkdir -p "${WORK}"
+### ⚠ OUT 必须绝对化：脚本下面会 `cd "${WORK}"`，相对路径会落到 WORK 里
+###   （CI 首次就踩了：产物写进 $RUNNER_TEMP/ffbuild/packaging/... 而冒烟步骤找不到）
+if [ -n "${OUT}" ] && [ "${OUT#/}" = "${OUT}" ]; then
+    mkdir -p "$(dirname "${OUT}")"
+    OUT="$(cd "$(dirname "${OUT}")" && pwd)/$(basename "${OUT}")"
+fi
+
 cd "${WORK}"
 
 ZIG_URL="https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz"

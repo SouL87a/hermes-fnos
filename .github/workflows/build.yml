@@ -71,7 +71,7 @@ jobs:
           # runner 在海外，直连 zig / xiph / sourceforge / GitHub 都通，不设代理
           bash packaging/fnOS/scripts/build-slim-ffmpeg.sh \
             --work "${RUNNER_TEMP}/ffbuild" \
-            --out  packaging/fnOS/.cache/tools/ffmpeg-slim.tar.xz
+            --out  "${PWD}/packaging/fnOS/.cache/tools/ffmpeg-slim.tar.xz"
 
       # 冒烟而不是全量 verify：verify-slim-ffmpeg.sh 要拿官方参照版逐帧对比，
       # runner 上的 ffmpeg 版本与本地不同（6.x vs 9.x），结论不可移植。
