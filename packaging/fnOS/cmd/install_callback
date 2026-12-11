@@ -352,7 +352,7 @@ if [ -n "${AUTH_USER}" ] && [ -n "${AUTH_PASS}" ]; then
         mv "${TMP}" "${ENV_FILE}"
         chmod 600 "${ENV_FILE}" 2>/dev/null || true
         chown "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "${ENV_FILE}" 2>/dev/null || true
-        echo "  面板登录已配置：用户 ${AUTH_USER}（http://<NAS>:${TRIM_SERVICE_PORT:-9119}）" >> "${TRIM_PKGVAR}/info.log" 2>/dev/null || true
+        echo "  面板登录已配置：用户 ${AUTH_USER}（http://<NAS>:${TRIM_SERVICE_PORT:-9221}）" >> "${TRIM_PKGVAR}/info.log" 2>/dev/null || true
     fi
 elif [ -z "${AUTH_USER}" ] && [ -z "${AUTH_PASS}" ]; then
     # 留空：不写任何东西。已有凭据（升级场景）原样保留 —— 见上方说明。

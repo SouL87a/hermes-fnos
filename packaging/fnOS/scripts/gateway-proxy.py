@@ -33,7 +33,7 @@ HERMES_GATEWAY_REQUIRE_TRIM=1，强制只有带 X-Trim-* 身份头的网关请�
   HERMES_GATEWAY_SOCKET       必填，socket 绝对路径
   HERMES_GATEWAY_PREFIX       默认 /app/hermes-desktop
   HERMES_UPSTREAM_HOST        默认 127.0.0.1
-  HERMES_UPSTREAM_PORT        默认 9119
+  HERMES_UPSTREAM_PORT        默认 9221
   HERMES_GATEWAY_REQUIRE_TRIM 默认 0；为 1 时无 X-Trim-* 的请求返回 403
   HERMES_GATEWAY_TCP_PORT     调试用：改走 TCP 监听（Windows 无法建 Unix Socket）
 """
@@ -53,7 +53,7 @@ SOCKET_PATH = os.environ.get("HERMES_GATEWAY_SOCKET", "")
 PREFIX = os.environ.get("HERMES_GATEWAY_PREFIX", "/app/hermes-desktop").rstrip("/")
 UP_HOST = os.environ.get("HERMES_UPSTREAM_HOST", "127.0.0.1")
 UP_PORT = int(os.environ.get("HERMES_UPSTREAM_PORT", "9221") or "9221")
-# 上游是 desktop（webapp，9120）还是 dashboard（9119）。两者路由不同：
+# 上游是 desktop（webapp，9221）还是 dashboard（9220）。两者路由不同：
 #   · dashboard 的会话页在 /sessions，且入口有竞态 bug（见下方入口重定向）
 #   · desktop 的会话就是根路径 '/'，没有 /sessions —— 重定向过去会落到未知路由
 # 由 cmd/main 传入（gateway_upstream_port 决定），默认 dashboard 保持旧行为。
@@ -1042,7 +1042,7 @@ async def handle(client_reader: asyncio.StreamReader, client_writer: asyncio.Str
         # X-Forwarded-Host/Proto：上游据此生成绝对 URL（cookie 的 Secure 标志、
         # OAuth 回调 url_for、重定向）。当前 dashboard 不做 auth 门，影响有限；
         # 但一旦启用 dashboard auth 而这两个头缺失，回调 URL 会按
-        # http://127.0.0.1:9119 生成 → 浏览器完成不了回调 → 登录死循环。
+        # http://127.0.0.1:9220 生成 → 浏览器完成不了回调 → 登录死循环。
         # 取客户端原始 Host（等价于浏览器看到的域名），协议优先用网关给的值。
         if fwd_host or client_host:
             out_lines.append(f"X-Forwarded-Host: {fwd_host or client_host}")

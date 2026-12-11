@@ -78,7 +78,7 @@
         "initValue": "off",
         "options": [
           {
-            "label": "允许直连（手机/平板可直接打开）",
+            "label": "允许直连（用 http://NAS:9221 打开）",
             "value": "on"
           },
           {

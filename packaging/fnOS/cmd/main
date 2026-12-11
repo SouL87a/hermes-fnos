@@ -162,7 +162,7 @@ pm_env_install_blocking() {
 ###   cmdline 里既没有 PM venv 的解释器路径，也没有 `-m hermes_cli.main`
 ###   （是 `-c` + runpy）→ 旧 PATTERN 命中 0 个进程（实机 2026-11-09 实测）。
 ###   后果：status 靠 gateway-proxy 侥幸判活；stop 只杀 proxy，dashboard/gateway
-###   变孤儿占着 9119 → 下次 fpk 升级 start 撞端口 → 面板「启动失败」。
+###   变孤儿占着 9221 → 下次 fpk 升级 start 撞端口 → 面板「启动失败」。
 ###
 ### 判据改用 /proc/<pid>/exe：解释器必须落在本应用的
 ###   · <data>/installs/*/…/venv/bin/python3*  （PM 建的 venv，cmd/main 启动）
@@ -302,11 +302,12 @@ resolve_webapp_dist() {
 }
 
 ### ── 端口访问开关（.env 里两个键，安装向导 / 应用设置写入）──────────────
-###   WEBAPP_PORT_ACCESS  desktop（浏览器版工作区，默认 9120）能否 http://NAS:9120 直连
-###   DASH_PORT_ACCESS    dashboard（管理面板，9119）能否 http://NAS:9119 直连
+###   WEBAPP_PORT_ACCESS  desktop（浏览器版工作区，9221）能否 http://NAS:9221 直连
+###   DASH_PORT_ACCESS    旧 Dashboard（9220，官方已弃用）能否 http://NAS:9220 直连
 ### 语义：开=绑 0.0.0.0（局域网可直连，上游强制要求 basic auth）；
 ###       关=绑 127.0.0.1（只有飞牛统一网关能访问，不增加任何暴露面）。
-### 默认：两个都开（与升级前一致，用户已在用的 :9119 不能突然消失）。
+### 默认：向导写入 off（只走飞牛网关）；键缺失时 env_flag_on 视为 on，
+###       即老版本升级上来、.env 里还没有这两个键时保持原有直连行为。
 ### 统一网关入口【始终】走 desktop（见 gateway_upstream_port），与这两个开关无关 ——
 ### 开关只影响"能不能从局域网直接连端口"。
 env_flag_on() {
@@ -724,7 +725,7 @@ ${_WEBAPP_DIST_ENV} \
 TMPDIR='${ws}/tmp' TMP='${ws}/tmp' TEMP='${ws}/tmp' ${gw_node} ${gw_browser} \
 '${PY}' -m ${MODULE} gateway run --external-supervisor"
 
-    ### ⚠ 凭据必须同时进 gateway 进程（desktop 9120 的登录走它）。
+    ### ⚠ 凭据必须同时进 gateway 进程（desktop 9221 的登录走它）。
     ### 这是 2026-11-06 实机"dashboard 能登录、desktop 永远 401"的唯一根因：
     ### dashboard 有 HERMES_DASHBOARD_BASIC_AUTH_*，gateway 没有 → 回落到
     ### config.yaml 里一个谁也不知道的旧 scrypt 哈希。
@@ -992,7 +993,7 @@ start_process() {
     rm -f "${AUTH_ENV_FILE}"
     if _ae="$(dashboard_auth_env)" && [ -n "${_ae}" ]; then
         # 凭据脚本【无论绑不绑 0.0.0.0 都要写】：
-        # gateway 进程（desktop 9120）也要 source 同一份，否则它的登录走
+        # gateway 进程（desktop 9221）也要 source 同一份，否则它的登录走
         # config.yaml 里那个没人知道的旧 scrypt 哈希 → 面板密码永远登录失败
         # （实机 2026-11-06 唯一根因）。绑回环时这份文件只是没人用，无害。
         if ( umask 077; printf '%s\n' "${_ae}" > "${AUTH_ENV_FILE}" ) 2>/dev/null; then
@@ -1008,7 +1009,7 @@ start_process() {
             log_msg "警告：无法写入 ${AUTH_ENV_FILE}，本次不启用面板鉴权"
         fi
         ### 端口预检：checkport=true 只是向应用中心声明申请该端口，不保证真的拿到。
-        ### 若 9119 已被别的应用占用，dashboard 会 bind 失败退出，而 gateway socket
+        ### 若 9220 已被别的应用占用，dashboard 会 bind 失败退出，而 gateway socket
         ### 仍会起来 → 飞牛桌面点进去是 502，且日志里只有一行 uvicorn 报错。
         ### 这里提前检测并明确降级：退回仅回环（端口不再对外）+ 把占用者写进日志。
         ### ⚠ 只降级【绑定】，不动 AUTH_ENV —— gateway 仍需要它做登录。
@@ -1074,8 +1075,8 @@ TMPDIR='${ws}/tmp' TMP='${ws}/tmp' TEMP='${ws}/tmp' ${NODE_ENV} ${BROWSER_ENV} \
     fi
 
     # 网关代理：Unix Socket → 回环端口，剥前缀 + 发 X-Forwarded-Prefix。
-    # 目标端口由 gateway_upstream_port 决定：默认 desktop（9120），
-    # desktop 不可用时自动退回 dashboard（9119）—— 门户永远有东西可看。
+    # 目标端口由 gateway_upstream_port 决定：默认 desktop（9221），
+    # desktop 不可用时自动退回 dashboard（9220）—— 门户永远有东西可看。
     if [ ! -f "${GATEWAY_PROXY}" ]; then
         log_msg "启动失败：找不到 ${GATEWAY_PROXY}"
         echo "缺少 gateway-proxy.py" > "${TRIM_TEMP_LOGFILE}"
