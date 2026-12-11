@@ -83,7 +83,9 @@ jobs:
           B="$(dirname "$(find "$D" -type f -name ffmpeg | head -1)")"
           [ -x "$B/ffmpeg" ] && [ -x "$B/ffprobe" ] || { echo "::error::缺 ffmpeg/ffprobe"; exit 1; }
           "$B/ffmpeg" -v error -f lavfi -i "testsrc=size=160x120:rate=10:duration=1" -c:v libx264 -preset ultrafast "$D/t.mp4"
-          "$B/ffmpeg" -v error -i "$D/t.mp4" -acodec libopus -ac 1 -f ogg "$D/t.ogg"
+          # ⚠ 必须 -vn：输入是带视频的 mp4，否则 ffmpeg 会为 ogg 容器挑默认视频编码器
+          #   （theora，slim 未编）→ "Automatic encoder selection failed"
+          "$B/ffmpeg" -v error -i "$D/t.mp4" -vn -acodec libopus -ac 1 -f ogg "$D/t.ogg"
           "$B/ffmpeg" -v error -i "$D/t.ogg" -f s16le -ac 1 -ar 24000 "$D/t.pcm"
           "$B/ffprobe" -v error -show_entries format=duration -of default=nw=1:nk=1 "$D/t.ogg"
           echo "✓ 冒烟通过：$(du -h packaging/fnOS/.cache/tools/ffmpeg-slim.tar.xz | cut -f1)（lavfi→x264→opus→s16le→ffprobe）"
