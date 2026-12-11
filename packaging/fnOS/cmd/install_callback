@@ -250,6 +250,10 @@ echo "✓ 运行期安装完成" >> "${TRIM_PKGVAR}/log/install.log"
 ###   install_callback 却因这一行报错，导致整个升级被判失败。
 _PM_PY="$(find "${TRIM_PKGVAR}/installs" -maxdepth 8 \
             -path '*/environments/*/venv/bin/python3' 2>/dev/null | head -n 1)"
+# 预置 venv 档：环境直接在源码树里（不建 generation），按事实登记的位置兜底
+if [ -z "${_PM_PY}" ] && [ -x "${TRIM_PKGVAR}/src/venv/bin/python3" ]; then
+    _PM_PY="${TRIM_PKGVAR}/src/venv/bin/python3"
+fi
 if [ -z "${_PM_PY}" ] || [ ! -x "${_PM_PY}" ]; then
     echo "安装后未找到可用的 PM venv。请查看 ${TRIM_PKGVAR}/log/install-runtime.log" > "${TRIM_TEMP_LOGFILE}"
     exit 1

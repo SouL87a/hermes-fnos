@@ -710,6 +710,42 @@ payload_venv_install() {
         log "✓ 预置 venv 就绪：$("${dest}/bin/python3" -V 2>&1)，$((SECONDS-t0))s，改写 ${nfix} 个文件"
         ### 版本戳：包里的 venv.tar.xz 一变（依赖变动/升级），下次安装就会重解
         sha256sum "${tb}" 2>/dev/null | cut -d' ' -f1 > "${dest}/.payload-stamp" || true
+
+        ### 让平台回调（cmd/install_callback）、启动器（cmd/main）、gateway-proxy
+        ### 都能看到这个环境：它们都读 installs/<key>/facts.json 的
+        ### packages.venv.environment。pm 选择环境时也只要求 environment 指向
+        ### selected_venv —— 正是 ${dest}，所以写这一份不会与 pm 冲突。
+        local _key
+        _key="$( "${dest}/bin/python3" -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "${SRC}" 2>/dev/null || true )"
+        if [ -n "${_key}" ]; then
+            mkdir -p "${DATA_DIR}/installs/${_key}" 2>/dev/null || true
+            "${dest}/bin/python3" - "${DATA_DIR}/installs/${_key}/facts.json" "${dest}" \
+                "${DATA_DIR}/enabled-features.json" "${HERMES_REF:-}" <<'PYFACTS' >> "${LOG}" 2>&1 || \
+                log "⚠ 写 facts.json 失败（pm/启动器可能找不到环境）"
+import json, sys
+path, env, feat, ref = sys.argv[1:5]
+try:
+    d = json.load(open(path, encoding="utf-8-sig"))
+    if not isinstance(d, dict):
+        d = {}
+except (OSError, ValueError):
+    d = {}
+extras = []
+try:
+    f = json.load(open(feat, encoding="utf-8-sig"))
+    if isinstance(f.get("extras"), list):
+        extras = sorted({str(e) for e in f["extras"] if str(e).strip()})
+except (OSError, ValueError, AttributeError):
+    pass
+v = d.setdefault("packages", {}).setdefault("venv", {})
+v["environment"] = env
+v["extras"] = extras
+v["version"] = ref
+v["source"] = "payload"
+json.dump(d, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+PYFACTS
+            log "✓ facts.json 已登记预置环境 → ${DATA_DIR}/installs/${_key}/facts.json"
+        fi
         PAYLOAD_VENV=1
         VENV_PY="${dest}/bin/python3"
         return 0
@@ -999,6 +1035,29 @@ pm_env_ok() {
         ### 包内环境换了（新依赖）→ 现有解包作废，必须重解
         [ "$(sha256sum "${APP_DIR}/runtime/venv.tar.xz" 2>/dev/null | cut -d' ' -f1)" = \
           "$(cat "${SRC}/venv/.payload-stamp" 2>/dev/null)" ] || return 1
+        ### 用户改过功能基线（enabled-features 的 extras 超出预置集合）→ 走回退路径补装
+        local _pkey _pf
+        _pkey="$( "${pv}" -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "${SRC}" 2>/dev/null || true )"
+        _pf="${DATA_DIR}/installs/${_pkey}/facts.json"
+        "${pv}" - "${_pf}" "${DATA_DIR}/enabled-features.json" \
+            <<'PYX' 2>/dev/null || return 1
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8-sig"))
+except (OSError, ValueError):
+    raise SystemExit(1)
+have = {str(e).lower() for e in (((d.get("packages") or {}).get("venv") or {}).get("extras") or [])}
+if "all" in have:
+    raise SystemExit(0)
+want = set()
+try:
+    f = json.load(open(sys.argv[2], encoding="utf-8-sig"))
+    if isinstance(f.get("extras"), list):
+        want = {str(e).lower() for e in f["extras"] if str(e).strip()}
+except (OSError, ValueError, AttributeError):
+    pass
+raise SystemExit(1 if (want - have) else 0)
+PYX
         "${pv}" -c 'import fastapi, uvicorn' > /dev/null 2>&1 || return 1
         PAYLOAD_VENV=1
         VENV_PY="${pv}"
