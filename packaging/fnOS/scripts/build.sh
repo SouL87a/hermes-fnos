@@ -1345,7 +1345,8 @@ echo "[build] ✓ 生命周期脚本语法与续行注释检查通过"
         _pv_pkgs="$(ls "${_pv_stage}/src/venv/lib/python3.14/site-packages" 2>/dev/null | grep -c dist-info)"
         echo "[build]   预置 venv ✓ ${_pv_pkgs} 包, $(du -sm "${_pv_stage}/src/venv" | cut -f1)MB, 构建 $(( $(date +%s) - _pv_t0 ))s"
         [ "${_pv_pkgs}" -gt 90 ] || { echo "✗ 预置 venv：包数异常（${_pv_pkgs}），拒绝出包"; exit 1; }
-        tar -C "${_pv_stage}" -cf - src/venv | xz -6 -T0 > "${RT}/venv.tar.xz" \
+        ### 成员固定为 venv/：装机时解到 installs/<key>/environments/<gen>/ 之下
+        tar -C "${_pv_stage}/src" -cf - venv | xz -6 -T0 > "${RT}/venv.tar.xz" \
             || { echo "✗ 预置 venv：压缩失败"; exit 1; }
         echo "${_pv_stage}" > "${RT}/venv-build-prefix.txt"
         echo "[build]   venv.tar.xz $(du -h "${RT}/venv.tar.xz" | cut -f1)（wheelhouse 不再进包）"

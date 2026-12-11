@@ -668,8 +668,27 @@ extract_wheelhouse() {
 ### 装进飞牛应用后要 240–560s，最坏直接僵死（12 线程全 S、0 读、0 网络、CPU 1.7%）。
 ### 目录本身没问题（同用户 dd 560MB/s，3000 空文件 0.17s），慢在 uv 在应用安装
 ### 上下文里的 I/O 行为。把环境在打包时装好，装机只剩解包。
-### 布局约定（build.sh 的 venvstage）：tar 成员是 src/venv，stage 前缀写进
-### runtime/venv-build-prefix.txt；解到 ${DATA_DIR} 后把前缀整体改写成真机路径。
+###
+### ⚠ 环境必须落在 installs/<key>/environments/<gen>/ 之内：
+###   pm 的 _read_recorded_venv()（pm/environments.py:432）要求 facts.json 里
+###   environment 是 environments/ 的子路径，否则启动期直接
+###   「dependency environment is missing or outside this install」→ gateway 反复退出
+###   → 界面 502 Bad Gateway（实机 2026-12-11 11:42）。放 src/venv 会踩这条。
+###   key = sha256(源码绝对路径)[:16]，gen = sha256(venv.tar.xz)[:32]（都是确定值，
+###   重装/升级可复算，不需要先有解释器去读 facts）。
+payload_venv_path() {
+    local tb="${APP_DIR}/runtime/venv.tar.xz" boot="" c key gen
+    [ -f "${tb}" ] || return 1
+    for c in "$(command -v python3 2>/dev/null)" "${PY:-}" "${VENV_PY:-}"; do
+        if [ -n "${c}" ] && [ -x "${c}" ]; then boot="${c}"; break; fi
+    done
+    [ -n "${boot}" ] || return 1
+    key="$( "${boot}" -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "${SRC}" 2>/dev/null || true )"
+    gen="$(sha256sum "${tb}" 2>/dev/null | cut -c1-32)"
+    [ -n "${key}" ] && [ -n "${gen}" ] || return 1
+    echo "${DATA_DIR}/installs/${key}/environments/${gen}/venv"
+}
+
 payload_venv_install() {
     local tb="${APP_DIR}/runtime/venv.tar.xz"
     local pre="${APP_DIR}/runtime/venv-build-prefix.txt"
@@ -678,16 +697,20 @@ payload_venv_install() {
         log "⚠ 预置 venv 缺 venv-build-prefix.txt，回退 pm install"
         return 1
     fi
-    local build_prefix dest="${SRC}/venv"
+    local build_prefix dest
     build_prefix="$(head -1 "${pre}" | tr -d '\r\n')"
     [ -n "${build_prefix}" ] || { log "⚠ 预置 venv 前缀为空，回退 pm install"; return 1; }
     [ -d "${SRC}" ] || { log "⚠ 源码目录不存在，回退 pm install"; return 1; }
+    dest="$(payload_venv_path)" || { log "⚠ 算不出预置环境路径，回退 pm install"; return 1; }
 
+    local genroot="${dest%/venv}"
     log "解包预置 Python 环境（$(du -h "${tb}" | cut -f1)）→ ${dest} …"
     local t0=${SECONDS}
-    rm -rf "${dest}"
-    tar --use-compress-program='xz -d -T0' -xf "${tb}" -C "${DATA_DIR}" >> "${LOG}" 2>&1 \
+    rm -rf "${genroot}"
+    mkdir -p "${genroot}" || { log "✗ 建目录失败：${genroot}（回退）"; return 1; }
+    tar --use-compress-program='xz -d -T0' -xf "${tb}" -C "${genroot}" >> "${LOG}" 2>&1 \
         || { log "✗ 预置 venv 解包失败（回退 pm install）"; return 1; }
+
     ### 1) 文本文件里的绝对路径：pyvenv.cfg、bin/* 脚本、*.pth（editable 安装指向源码）
     local nfix=0 f
     while IFS= read -r f; do
@@ -713,15 +736,13 @@ payload_venv_install() {
 
         ### 让平台回调（cmd/install_callback）、启动器（cmd/main）、gateway-proxy
         ### 都能看到这个环境：它们都读 installs/<key>/facts.json 的
-        ### packages.venv.environment。pm 选择环境时也只要求 environment 指向
-        ### selected_venv —— 正是 ${dest}，所以写这一份不会与 pm 冲突。
-        local _key
-        _key="$( "${dest}/bin/python3" -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "${SRC}" 2>/dev/null || true )"
-        if [ -n "${_key}" ]; then
-            mkdir -p "${DATA_DIR}/installs/${_key}" 2>/dev/null || true
-            "${dest}/bin/python3" - "${DATA_DIR}/installs/${_key}/facts.json" "${dest}" \
-                "${DATA_DIR}/enabled-features.json" "${HERMES_REF:-}" <<'PYFACTS' >> "${LOG}" 2>&1 || \
-                log "⚠ 写 facts.json 失败（pm/启动器可能找不到环境）"
+        ### packages.venv.environment，而 pm 要求它必须在 environments/ 之内 ——
+        ### 正是上面的 ${dest}。
+        local _state="${genroot%/environments/*}"
+        mkdir -p "${_state}" 2>/dev/null || true
+        "${dest}/bin/python3" - "${_state}/facts.json" "${dest}" \
+            "${DATA_DIR}/enabled-features.json" "${HERMES_REF:-}" <<'PYFACTS' >> "${LOG}" 2>&1 || \
+            log "⚠ 写 facts.json 失败（pm/启动器可能找不到环境）"
 import json, sys
 path, env, feat, ref = sys.argv[1:5]
 try:
@@ -744,15 +765,14 @@ v["version"] = ref
 v["source"] = "payload"
 json.dump(d, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PYFACTS
-            log "✓ facts.json 已登记预置环境 → ${DATA_DIR}/installs/${_key}/facts.json"
-        fi
+        log "✓ facts.json 已登记预置环境 → ${_state}/facts.json"
         PAYLOAD_VENV=1
         VENV_PY="${dest}/bin/python3"
         return 0
     fi
     log "✗ 预置 venv 关键依赖导入失败（回退 pm install），末尾 5 行："
     tail -5 "${LOG}" 2>/dev/null | while IFS= read -r _l; do log "  ${_l}"; done
-    rm -rf "${dest}"
+    rm -rf "${genroot}"
     return 1
 }
 
@@ -968,13 +988,17 @@ PYDROP
 # ── 5. 校验 ──────────────────────────────────────────────────
 verify() {
     ### 预置 venv 档：没有 facts 的 venv 条目，直接校验源码树里的环境
-    if [ -f "${APP_DIR}/runtime/venv.tar.xz" ] && [ -x "${SRC}/venv/bin/python3" ]; then
-        "${SRC}/venv/bin/python3" -c "import fastapi, uvicorn, aiohttp, PIL, cryptography, psutil" \
-            || die "预置 venv 关键依赖导入失败"
-        log "✓ 校验通过（预置 venv）: ${SRC}/venv"
-        VENV_PY="${SRC}/venv/bin/python3"
-        PAYLOAD_VENV=1
-        return 0
+    if [ -f "${APP_DIR}/runtime/venv.tar.xz" ]; then
+        local _pv
+        _pv="$(payload_venv_path 2>/dev/null || true)"
+        if [ -n "${_pv}" ] && [ -x "${_pv}/bin/python3" ]; then
+            "${_pv}/bin/python3" -c "import fastapi, uvicorn, aiohttp, PIL, cryptography, psutil" \
+                || die "预置 venv 关键依赖导入失败"
+            log "✓ 校验通过（预置 venv）: ${_pv}"
+            VENV_PY="${_pv}/bin/python3"
+            PAYLOAD_VENV=1
+            return 0
+        fi
     fi
     local facts
     facts="$(find "${DATA_DIR}/installs" -maxdepth 2 -name facts.json -type f \
@@ -1028,18 +1052,18 @@ pm_env_ok() {
         cur_ver="$(tr -d '[:space:]' < "${SRC}/.tarball-ref" 2>/dev/null || echo '?')"
     fi
     [ "${cur_ver}" = "${HERMES_REF}" ] || return 1
-    ### 预置 venv 档：环境就在源码树里，不依赖 facts.json；能导入就算就绪
+    ### 预置 venv 档：环境在 installs/<key>/environments/<gen>/venv（不进 generation
+    ### 之外的路径 —— pm 会因为「outside this install」拒绝启动）
     if [ -f "${APP_DIR}/runtime/venv.tar.xz" ]; then
-        local pv="${SRC}/venv/bin/python3"
-        [ -x "${pv}" ] || return 1
-        ### 包内环境换了（新依赖）→ 现有解包作废，必须重解
+        local pv
+        pv="$(payload_venv_path 2>/dev/null)" || return 1
+        [ -n "${pv}" ] || return 1
+        [ -x "${pv}/bin/python3" ] || return 1
         [ "$(sha256sum "${APP_DIR}/runtime/venv.tar.xz" 2>/dev/null | cut -d' ' -f1)" = \
-          "$(cat "${SRC}/venv/.payload-stamp" 2>/dev/null)" ] || return 1
-        ### 用户改过功能基线（enabled-features 的 extras 超出预置集合）→ 走回退路径补装
-        local _pkey _pf
-        _pkey="$( "${pv}" -c 'import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "${SRC}" 2>/dev/null || true )"
-        _pf="${DATA_DIR}/installs/${_pkey}/facts.json"
-        "${pv}" - "${_pf}" "${DATA_DIR}/enabled-features.json" \
+          "$(cat "${pv}/.payload-stamp" 2>/dev/null)" ] || return 1
+        ### 用户改过功能基线（enabled-features 的 extras 超出预置集合）→ 回退补装
+        local _state="${pv%/environments/*}"
+        "${pv}/bin/python3" - "${_state}/facts.json" "${DATA_DIR}/enabled-features.json" \
             <<'PYX' 2>/dev/null || return 1
 import json, sys
 try:
@@ -1058,9 +1082,9 @@ except (OSError, ValueError, AttributeError):
     pass
 raise SystemExit(1 if (want - have) else 0)
 PYX
-        "${pv}" -c 'import fastapi, uvicorn' > /dev/null 2>&1 || return 1
+        [ $? -eq 0 ] || return 1
         PAYLOAD_VENV=1
-        VENV_PY="${pv}"
+        VENV_PY="${pv}/bin/python3"
         return 0
     fi
     local boot=""
