@@ -1135,15 +1135,34 @@ HERMES_GATEWAY_DEBUG='1' \
             fi
             return 0
         fi
-        pid_alive "$(read_pid)" || { log_msg "警告：Hermes 进程提前退出，详见日志"; return 1; }
+        ### 失败判定分两种情况（实机 2026-12-11）：
+        ###   · 有 app.pid（dash 启用）：pid 死了才算提前退出；
+        ###   · 没有 app.pid（向导里关了 9220 → 上面的 else 分支 rm 掉了它）：
+        ###     旧代码 pid_alive "" 恒假 → 第一次循环就 return 1 → 平台弹
+        ###     「应用程序启动失败（本地运行异常）」，而 supervisor 其实在正常
+        ###     拉起 gateway，十几秒后端口起来又显示运行中。改用 supervisor 存活 + 5s 宽限。
+        local _ap
+        _ap="$(read_pid)"
+        if [ -n "${_ap}" ]; then
+            pid_alive "${_ap}" || { log_msg "警告：Hermes 进程提前退出，详见日志"; return 1; }
+        elif [ -z "$(supervisor_pids)" ]; then
+            _no_sup=$(( ${_no_sup:-0} + 1 ))
+            if [ "${_no_sup}" -ge 5 ]; then
+                log_msg "警告：supervisor 与 dashboard 均未运行，启动失败，详见日志"
+                return 1
+            fi
+        else
+            _no_sup=0
+        fi
         sleep 1
         i=$((i + 1))
     done
-    if pid_alive "$(read_pid)" && [ -S "${GATEWAY_SOCKET}" ]; then
+    ### 收尾同样不能只看 app.pid：dash 关闭时它不存在（见上面的说明）
+    if [ -S "${GATEWAY_SOCKET}" ] && { pid_alive "$(read_pid)" || [ -n "$(supervisor_pids)" ]; }; then
         log_msg "started (slow), socket ready"
         return 0
     fi
-    if pid_alive "$(read_pid)"; then
+    if pid_alive "$(read_pid)" || [ -n "$(supervisor_pids)" ]; then
         log_msg "警告：端口/socket 暂未就绪但进程存活，交由应用中心继续探测"
         return 0
     fi
