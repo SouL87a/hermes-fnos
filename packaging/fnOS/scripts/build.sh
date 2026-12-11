@@ -1348,6 +1348,8 @@ echo "[build] ✓ 生命周期脚本语法与续行注释检查通过"
         fi
         [ -n "${_pv_uv}" ] || { echo "✗ 预置 venv：需要 uv（PATH 上没有，包内也没有）"; exit 1; }
         _pv_t0=$(date +%s)
+          ### 唤醒词默认内置（+15.9MB 包体 / +67MB 落盘）：numpy + pyopen-wakeword 随 venv 装好，
+          ### 免手唤醒开箱可用，装机不再联网补装；向导里的勾选项已删除。
         ( cd "${_pv_stage}/src" && env \
               UV_PROJECT_ENVIRONMENT="${_pv_stage}/src/venv" \
               UV_CACHE_DIR="${_pv_stage}/uvcache" \
@@ -1356,6 +1358,7 @@ echo "[build] ✓ 生命周期脚本语法与续行注释检查通过"
                   --python "${_pv_stage}/tools/${_pv_entry}/bin/python3" \
                   --no-index --find-links "${RT}/wheelhouse" --no-cache --compile-bytecode \
                   --extra web --extra messaging --extra mcp --extra computer-use \
+                    --extra wake-openwakeword \
                   --extra vercel --extra uvloop ) 2>&1 | tail -3 | sed 's/^/[build]     /' \
             || { echo "✗ 预置 venv：uv sync 失败"; exit 1; }
         _pv_pkgs="$(ls "${_pv_stage}/src/venv/lib/python3.14/site-packages" 2>/dev/null | grep -c dist-info)"

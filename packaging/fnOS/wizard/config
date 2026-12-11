@@ -213,14 +213,10 @@
         "type": "tips",
         "helpText": "hermes-desktop tools post-setup agent_browser"
       },
-      {
-        "type": "tips",
-        "helpText": "唤醒词 Hey Hermes（约 23 MB，联网补装）："
-      },
-      {
-        "type": "tips",
-        "helpText": "bash /vol1/@appdata/hermes-desktop/scripts/install-extra.sh wake-openwakeword"
-      },
+        {
+          "type": "tips",
+          "helpText": "唤醒词 Hey Hermes：本版已内置本地引擎，无需补装；对着麦克风说「Hey Hermes」即可唤起。"
+        },
       {
         "type": "tips",
         "helpText": "源码 .git（启用应用内 hermes update，约 40 MB，需要 GitHub 网络）："

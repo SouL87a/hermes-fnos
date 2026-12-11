@@ -961,7 +961,10 @@ PY
     ### 唤醒词（选装）：依赖环境已建好，只补这两个包。联网实测 2–7s；
     ### 失败就把基线里的 wake-openwakeword 摘掉（否则下次 pm sync 会一直重试它），
     ### 安装继续 —— 用户只是没有免手唤醒。
-    if [ "${_want_wake:-0}" = "1" ]; then
+    if [ "${_want_wake:-0}" = "1" ] && "${VENV_PY:-/bin/false}" -c "import pyopen_wakeword" 2>/dev/null; then
+        ### 唤醒词已随预置 venv 内置（build.sh 的 --extra wake-openwakeword）
+        log "✓ 唤醒词引擎已内置（pyopen_wakeword 可导入），跳过联网补装"
+    elif [ "${_want_wake:-0}" = "1" ]; then
         log "唤醒词：单独补装（numpy + pyopen_wakeword）…"
         local _wake_out="${DATA_DIR}/log/pm-wake.log"
         if ( cd "${SRC}" || exit 1
