@@ -169,7 +169,44 @@ else
     bad "encode libx264: $(tail -1 "${W}/e")"
 fi
 
-echo "== 7. 体积 =="
+echo "== 7. 可选技能扩展（auteur / scrollcraft / comfyui / p5js）=="
+# a) VP9 webm 编码（auteur 的 hero.webm）
+if "${FW}" -v error -y -i "${W}/v.mp4" -c:v libvpx-vp9 -crf 30 -b:v 0 -an "${W}/hero.webm" 2>"${W}/e"; then
+    n=$("${RP}" -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=nw=1:nk=1 "${W}/hero.webm" 2>/dev/null || echo "?")
+    ok "encode libvpx-vp9 → webm（${n} 帧，$(stat -c %s "${W}/hero.webm") 字节）"
+else
+    bad "encode libvpx-vp9: $(tail -1 "${W}/e")"
+fi
+# b) WebP 图片序列（auteur 的 frames/f_%04d.webp）
+mkdir -p "${W}/frames"
+if "${FW}" -v error -y -i "${W}/v.mp4" -vf "fps=5,scale=160:-1" "${W}/frames/f_%03d.webp" 2>"${W}/e"; then
+    ok "encode libwebp → $(ls "${W}/frames" | wc -l) 张 webp"
+else
+    bad "encode libwebp: $(tail -1 "${W}/e")"
+fi
+# c) ProRes（剪辑交付）
+if "${FW}" -v error -y -f rawvideo -pix_fmt yuv420p -s 160x120 -r 10 -i "${W}/raw.yuv" \
+        -c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le "${W}/p.mov" 2>"${W}/e"; then
+    ok "encode prores_ks → mov（$(stat -c %s "${W}/p.mov") 字节）"
+else
+    bad "encode prores_ks: $(tail -1 "${W}/e")"
+fi
+# d) unsharp 滤镜
+if "${FW}" -v error -y -i "${W}/v.mp4" -an -vf "unsharp=5:5:0.8:5:5:0.0" -c:v libx264 -preset ultrafast "${W}/sharp.mp4" 2>"${W}/e"; then
+    ok "unsharp 滤镜"
+else
+    bad "unsharp: $(tail -1 "${W}/e")"
+fi
+# e) xfade 转场（comfyui 的多视频拼接）
+if "${FW}" -v error -y -i "${W}/v.mp4" -i "${W}/v.mp4" \
+        -filter_complex "[0:v][1:v]xfade=transition=fade:duration=0.5:offset=0.5[v];[0:a][1:a]acrossfade=d=0.5[a]" \
+        -map "[v]" -map "[a]" -c:v libx264 -preset ultrafast -c:a aac "${W}/xf.mp4" 2>"${W}/e"; then
+    ok "xfade + acrossfade 转场"
+else
+    bad "xfade: $(tail -1 "${W}/e")"
+fi
+
+echo "== 8. 体积 =="
 ls -l "${FW}" "${FP}" | awk '{printf "  %-14s %.1f MB\n", $9, $5/1048576}'
 
 echo "== 结果: ${PASS} 通过 / ${FAIL} 失败 =="

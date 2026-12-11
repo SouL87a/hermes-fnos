@@ -46,6 +46,12 @@ VORBIS_URL="https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.
 LAME_URL="https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz";        LAME_SHA=ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e
 X264_URL="https://github.com/mirror/x264/archive/31e19f92f00c7003fa115047ce50978bc98c3a0d.tar.gz"
 X264_SHA=d053c9d86988d6bc78237ca5205865c5ddf99c98ef4cd9927eec8f6d388f6dd9
+VPX_URL="https://github.com/webmproject/libvpx/archive/refs/tags/v1.14.1.tar.gz"
+VPX_SHA=901747254d80a7937c933d03bd7c5d41e8e6c883e0665fadcb172542167c7977
+### ⚠ 必须用官方 release tarball（含 autotools 的 configure）；
+###   GitHub 的 archive 只有 configure.ac，机器上没有 autoconf/automake
+WEBP_URL="https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.4.0.tar.gz"
+WEBP_SHA=61f873ec69e3be1b99535634340d5bde750b2e4447caa1db9f61be3fd49ab1e5
 # zig 0.13.0 官方下载页给的 sha256 以本文件为准；首次构建会核对，不符立即停。
 
 PREFIX="${WORK}/prefix"
@@ -73,6 +79,8 @@ get "${OPUS_URL}"   "${OPUS_SHA}"   opus.tar.gz
 get "${VORBIS_URL}" "${VORBIS_SHA}" vorbis.tar.gz
 get "${LAME_URL}"   "${LAME_SHA}"   lame.tar.gz
 get "${X264_URL}"   "${X264_SHA}"   x264.tar.gz
+get "${VPX_URL}"    "${VPX_SHA}"    libvpx.tar.gz
+get "${WEBP_URL}"   "${WEBP_SHA}"   libwebp.tar.gz
 
 [ -x "${WORK}/zig/zig" ] || { say "解 zig"; tar -xJf "${DL}/zig.tar.xz" -C "${WORK}"; mv "${WORK}"/zig-linux-x86_64-* "${WORK}/zig"; }
 ZIG="${WORK}/zig/zig"
@@ -87,6 +95,14 @@ for nm in cc gcc ld; do
     cat > "${SHIM}/${nm}" <<EOS
 #!/bin/sh
 exec "${ZIG}" cc -target x86_64-linux-musl "\$@"
+EOS
+    chmod +x "${SHIM}/${nm}"
+done
+### libvpx 里有几个 .cc（ratectrl_rtc）：zig cc 不带 libc++ 头，必须走 zig c++
+for nm in c++ g++; do
+    cat > "${SHIM}/${nm}" <<EOS
+#!/bin/sh
+exec "${ZIG}" c++ -target x86_64-linux-musl "\$@"
 EOS
     chmod +x "${SHIM}/${nm}"
 done
@@ -106,7 +122,7 @@ EOS
 chmod +x "${SHIM}/strings"
 
 export PATH="${SHIM}:${WORK}/zig:${PATH}"
-export CC="${SHIM}/cc" CXX="${SHIM}/cc" LD="${SHIM}/ld"
+export CC="${SHIM}/cc" CXX="${SHIM}/c++" LD="${SHIM}/ld"
 export AR="${ZIG} ar" RANLIB="${ZIG} ranlib"
 export PKG_CONFIG_PATH="${PREFIX}/lib/pkgconfig"
 export PKG_CONFIG="pkg-config"
@@ -146,6 +162,39 @@ else
         || { tail -20 "${WORK}/dep-x264.log"; die "x264 构建失败（日志 ${WORK}/dep-x264.log）"; }
 fi
 
+### libvpx：VP9/VP8 编码（auteur / scrollcraft 等技能出 webm）
+if [ -f "${PREFIX}/lib/libvpx.a" ]; then
+    say "复用 libvpx"
+else
+    say "构建 libvpx"
+    rm -rf "${WORK}/src-vpx"; mkdir -p "${WORK}/src-vpx"
+    tar -xf "${DL}/libvpx.tar.gz" -C "${WORK}/src-vpx" --strip-components=1
+    ### libvpx 没有 --disable-asm：--target=generic-gnu 本身就是纯 C 构建（不找 yasm/nasm）
+    ( cd "${WORK}/src-vpx" && ./configure --prefix="${PREFIX}" --target=generic-gnu \
+        --disable-examples --disable-tools --disable-docs --disable-install-bins \
+        > "${WORK}/dep-libvpx.log" 2>&1 \
+        && make -j"${NPROC}" >> "${WORK}/dep-libvpx.log" 2>&1 \
+        && make install >> "${WORK}/dep-libvpx.log" 2>&1 ) \
+        || { tail -20 "${WORK}/dep-libvpx.log"; die "libvpx 构建失败（日志 ${WORK}/dep-libvpx.log）"; }
+fi
+
+### libwebp：WebP 图片编码（封面/贴图）
+if [ -f "${PREFIX}/lib/libwebp.a" ]; then
+    say "复用 libwebp"
+else
+    say "构建 libwebp"
+    rm -rf "${WORK}/src-webp"; mkdir -p "${WORK}/src-webp"
+    tar -xf "${DL}/libwebp.tar.gz" -C "${WORK}/src-webp" --strip-components=1
+    ( cd "${WORK}/src-webp" && ./configure --prefix="${PREFIX}" --disable-shared --enable-static \
+        --build=x86_64-pc-linux-gnu --host=x86_64-linux-musl \
+        --disable-sdl --disable-gl --disable-png --disable-jpeg --disable-tiff \
+        --disable-gif --disable-wic --disable-libwebpmux --disable-libwebpdemux \
+        > "${WORK}/dep-libwebp.log" 2>&1 \
+        && make -j"${NPROC}" >> "${WORK}/dep-libwebp.log" 2>&1 \
+        && make install >> "${WORK}/dep-libwebp.log" 2>&1 ) \
+        || { tail -20 "${WORK}/dep-libwebp.log"; die "libwebp 构建失败（日志 ${WORK}/dep-libwebp.log）"; }
+fi
+
 FRESH=0
 [ -d "${WORK}/ffmpeg" ] && [ -f "${WORK}/ffmpeg/config.h" ] || FRESH=1
 if [ "${FRESH}" = "1" ]; then
@@ -168,6 +217,7 @@ if [ "${FRESH}" = "1" ]; then
       ### libx264 是 GPL，必须显式 --enable-gpl（BtbN 官方包同样是 GPL 构建）
       --enable-gpl
       --enable-libopus --enable-libmp3lame --enable-libvorbis --enable-libx264
+      --enable-libvpx --enable-libwebp
       --enable-protocol=file,pipe
       --enable-demuxer=wav,w64,mp3,ogg,flac,aac,amr,matroska,mov,concat
       --enable-demuxer=pcm_s16le,pcm_s24le,pcm_f32le,pcm_u8,pcm_alaw,pcm_mulaw
@@ -189,12 +239,15 @@ if [ "${FRESH}" = "1" ]; then
       --enable-demuxer=avi,flv,mpegts,mpeg,gif,image2,rawvideo,y4m
       --enable-decoder=h264,hevc,vp8,vp9,av1,theora,mpeg4,mpeg2video,mjpeg,png,gif,bmp,rawvideo
       --enable-encoder=libx264,mpeg4,mjpeg,png,gif,rawvideo,wrapped_avframe
+      ### prores 系列：内置组件，不增依赖（剪辑交付用）
+      --enable-encoder=prores,prores_ks,libvpx_vp9,libvpx_vp8,libwebp,libwebp_anim
       --enable-parser=h264,hevc,vp9,av1,mpeg4video,mpegvideo,mjpeg
       --enable-muxer=avi,mpegts,flv,gif,image2,rawvideo
       ### framemd5/md5 用于帧级校验；null 用于 -f null 探测
       --enable-muxer=framemd5,md5,null
       --enable-filter=scale,crop,pad,overlay,fps,setpts,trim,select,split,setsar
       --enable-filter=transpose,hflip,vflip,yadif,palettegen,paletteuse,null
+      --enable-filter=unsharp,xfade,acrossfade,zoompan,fade
     )
     say "configure（zig cc / musl 静态）"
     mkdir -p "${WORK}/ffmpeg"
