@@ -1,7 +1,7 @@
 appname               = hermes-desktop
 version               = 0.1.0
 display_name          = Hermes Desktop
-desc                  = Nous Research 开源的自我进化 AI Agent。飞牛原生打包版（非 Docker）：服务端跑在 NAS 上，飞牛桌面直接打开浏览器版工作区（Desktop）——会话、群聊、技能、插件、终端、文件树；数据保存在 NAS 上，全设备共用一份。默认走飞牛统一网关；可另开 http://NAS地址:9221（Desktop 工作区）局域网直连；旧管理面板 9220 默认不启动，需要排障时在应用设置里开启。安装时从上游获取源码与依赖（需联网，支持代理），之后可用应用内 update 跟随官方更新。
+desc                  = Nous Research 开源的自我进化 AI Agent，飞牛原生打包版（非 Docker）。服务端跑在 NAS 上，点飞牛桌面图标即打开浏览器工作区：会话、群聊、技能、插件、终端、文件树。数据都在 NAS 上，全设备共用一份。源码、工具闭包与 Python 依赖已打进包里，安装基本不联网、装完即可离线使用；本地语音转写与「Hey Hermes」唤醒词内置，音频不出本机。默认只走飞牛登录态；可另开 http://NAS地址:9221 局域网直连，旧管理面板 9220 默认不启动。勾选 .git 可在应用内 hermes update 跟随官方版本。
 platform              = x86
 os_min_version        = 1.1.3100
 source                = thirdparty
@@ -20,4 +20,4 @@ service_port          = 9221
 checkport             = true
 ctl_stop              = true
 install_dep_apps      = nodejs_v26>26.0.0:python314
-changelog             = 改为与官方一致的安装方式：安装时拉取上游源码并由 Hermes 自带的包管理器创建虚拟环境，不再预置运行时，也不再需要为本包打补丁；源码保留 .git，支持应用内 hermes update 跟随官方版本。
+changelog             = 预置源码、工具闭包与 Python 依赖，安装基本不联网、装完即可离线用；内置本地语音转写与「Hey Hermes」唤醒词；默认只走飞牛登录态，9221 可开局域网直连、9220 默认不启动；源码版本库（.git）改为安装时可选。

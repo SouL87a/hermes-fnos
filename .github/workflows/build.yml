@@ -156,6 +156,29 @@ jobs:
           echo "版本: $VERSION（跟随上游 $REF）"
           echo "钉住的上游 ref: $REF"
 
+      # 工具闭包的原始包与重压缩产物都按上游 ref 缓存：
+      #   命中后 python/node/uv 不再重下、也不再重压（xz -9e 单块 92MB 约 2-3 分钟）。
+      #   key 里的 -v1 是盐：换压缩参数时主动弃用旧缓存。
+      - name: Cache packaged tool tarballs
+        uses: actions/cache@v4
+        with:
+          path: |
+            packaging/fnOS/.cache/tools/python.tar.gz
+            packaging/fnOS/.cache/tools/uv.tar.gz
+            packaging/fnOS/.cache/tools/node.tar.xz
+            packaging/fnOS/.cache/tools/npm.tgz
+            packaging/fnOS/.cache/tools/pnpm.tgz
+            packaging/fnOS/.cache/tools/pnpm-full.tgz
+            packaging/fnOS/.cache/tools/ripgrep.tar.gz
+            packaging/fnOS/.cache/tools/python-strip3.tar.xz
+            packaging/fnOS/.cache/tools/uv-strip3.tar.xz
+            packaging/fnOS/.cache/tools/node-strip3.tar.xz
+            packaging/fnOS/.cache/tools/npm-entry9e.tar.xz
+            packaging/fnOS/.cache/tools/pnpm-entry9e.tar.xz
+          key: pkgtools-${{ steps.ver.outputs.ref }}-v1
+          restore-keys: |
+            pkgtools-${{ steps.ver.outputs.ref }}-
+
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}

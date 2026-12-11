@@ -430,7 +430,7 @@ PY
     ###   这里若提前压成 tar 并删目录，后面的 venv 构建就无米下锅（buildCn28 实测）。
     if [ "${PRESET_XZ:-0}" = "1" ] && [ -d "${RT}/wheelhouse" ] \
        && [ "${HERMES_PRESET_VENV:-1}" != "1" ]; then
-        tar -cf "${RT}/wheelhouse.tar.xz" --use-compress-program='xz -9e -T0' -C "${RT}" wheelhouse
+        tar -cf "${RT}/wheelhouse.tar.xz" --use-compress-program='xz -9e -T0 --block-size=256MiB' -C "${RT}" wheelhouse
         rm -rf "${RT}/wheelhouse"
         echo "[build]   wheelhouse → wheelhouse.tar.xz $(du -h "${RT}/wheelhouse.tar.xz" | cut -f1)"
     fi
@@ -652,7 +652,7 @@ if [ -f "${SRC}/apps/desktop/scripts/build-webapp.mjs" ]; then
       # 档位 xz：前端产物摊开是 54MB / 1200+ 文件，gzip 后 20.8MB、xz 后 16.7MB
       # （实测）。装机时解一次（1–2s）换 4MB 包体，值。
       if [ "${PRESET_XZ:-0}" = "1" ]; then
-          tar -cf "${RT}/webapp_dist.tar.xz" --use-compress-program='xz -9e -T0' -C "${RT}" webapp_dist
+          tar -cf "${RT}/webapp_dist.tar.xz" --use-compress-program='xz -9e -T0 --block-size=256MiB' -C "${RT}" webapp_dist
           rm -rf "${RT}/webapp_dist"
           echo "[build] webapp_dist → webapp_dist.tar.xz $(du -h "${RT}/webapp_dist.tar.xz" | cut -f1)"
       fi
@@ -1260,7 +1260,7 @@ PY
                         fi
                         "${STAMP_PY}" "${PKG_DIR}/scripts/make-tool-entries.py" pnpm "${_src}" "${_full}" "${_T}/package"
                     fi
-                    ( cd "${_T}" && tar -cf "${_out}" --use-compress-program='xz -9e -T0' package )
+                    ( cd "${_T}" && tar -cf "${_out}" --use-compress-program='xz -9e -T0 --block-size=256MiB' package )
                     rm -rf "${_T}"
                     cp -f "${_out}" "${_cxz}" 2>/dev/null || true
                     echo "[build]   ✓ ${_n} 按 pm 布局重建 → $(du -h "${_out}" | cut -f1)"
@@ -1275,11 +1275,11 @@ PY
                     cp -f "${_cxz}" "${_out}"
                     echo "[build]   ${_n} 复用缓存的 .tar.xz（$(du -h "${_out}" | cut -f1)）"
                 else
-                    echo "[build]   重压缩 ${_n} → ${_n}.tar.xz（xz -9e -T0）…"
+                    echo "[build]   重压缩 ${_n} → ${_n}.tar.xz（xz -9e -T0 --block-size=256MiB）…"
                     _T="$(mktemp -d)"
                     tar -xf "${_src}" -C "${_T}"
                     strip_preset_tree "${_T}"
-                    ( cd "${_T}" && tar -cf "${_out}" --use-compress-program='xz -9e -T0' . )
+                    ( cd "${_T}" && tar -cf "${_out}" --use-compress-program='xz -9e -T0 --block-size=256MiB' . )
                     rm -rf "${_T}"
                     cp -f "${_out}" "${_cxz}" 2>/dev/null || true
                     _before="$(du -h "${_src}" | cut -f1)"
@@ -1376,7 +1376,7 @@ echo "[build] ✓ 生命周期脚本语法与续行注释检查通过"
         echo "[build]   预置 venv ✓ ${_pv_pkgs} 包, $(du -sm "${_pv_stage}/src/venv" | cut -f1)MB, 构建 $(( $(date +%s) - _pv_t0 ))s"
         [ "${_pv_pkgs}" -gt 90 ] || { echo "✗ 预置 venv：包数异常（${_pv_pkgs}），拒绝出包"; exit 1; }
         ### 成员固定为 venv/：装机时解到 installs/<key>/environments/<gen>/ 之下
-        tar -C "${_pv_stage}/src" -cf - venv | xz -6 -T0 > "${RT}/venv.tar.xz" \
+        tar -C "${_pv_stage}/src" -cf - venv | xz -6 -T0 --block-size=256MiB > "${RT}/venv.tar.xz" \
             || { echo "✗ 预置 venv：压缩失败"; exit 1; }
         echo "${_pv_stage}" > "${RT}/venv-build-prefix.txt"
         echo "[build]   venv.tar.xz $(du -h "${RT}/venv.tar.xz" | cut -f1)（wheelhouse 不再进包）"
