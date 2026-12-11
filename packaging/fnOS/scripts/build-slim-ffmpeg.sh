@@ -209,7 +209,9 @@ if [ "${FRESH}" = "1" ]; then
       --disable-everything
       --disable-autodetect
       --disable-doc --disable-htmlpages --disable-manpages --disable-podpages --disable-txtpages
-      --disable-debug --disable-network --disable-avdevice
+      --disable-debug --disable-network
+      ### avdevice 只为了 lavfi 输入设备：技能文档里用 `-f lavfi -i testsrc/sine` 造测试素材
+      --enable-avdevice --enable-indev=lavfi
       --disable-stripping            # fnOS 没有 strip；后面用 scripts/strip-elf.py
       --disable-x86asm
       --enable-static --disable-shared
@@ -238,6 +240,8 @@ if [ "${FRESH}" = "1" ]; then
       ### 滤镜：缩放/裁剪/叠加/抽帧/切段/选帧/调色板（gif），转码类技能够用
       --enable-demuxer=avi,flv,mpegts,mpeg,gif,image2,rawvideo,y4m
       --enable-decoder=h264,hevc,vp8,vp9,av1,theora,mpeg4,mpeg2video,mjpeg,png,gif,bmp,rawvideo
+      ### lavfi 的 testsrc/color 等源输出 wrapped_avframe，必须有对应解码器才能喂给编码器
+      --enable-decoder=wrapped_avframe
       --enable-encoder=libx264,mpeg4,mjpeg,png,gif,rawvideo,wrapped_avframe
       ### prores 系列：内置组件，不增依赖（剪辑交付用）
       --enable-encoder=prores,prores_ks,libvpx_vp9,libvpx_vp8,libwebp,libwebp_anim
@@ -248,6 +252,8 @@ if [ "${FRESH}" = "1" ]; then
       --enable-filter=scale,crop,pad,overlay,fps,setpts,trim,select,split,setsar
       --enable-filter=transpose,hflip,vflip,yadif,palettegen,paletteuse,null
       --enable-filter=unsharp,xfade,acrossfade,zoompan,fade
+      ### lavfi 的「源滤镜」：技能文档里 `-f lavfi -i testsrc/sine/color` 造素材要用
+      --enable-filter=testsrc,testsrc2,sine,color,smptebars,rgbtestsrc,yuvtestsrc,nullsrc
     )
     say "configure（zig cc / musl 静态）"
     mkdir -p "${WORK}/ffmpeg"

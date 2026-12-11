@@ -283,10 +283,14 @@ else
                 fail "档位 ${MODE} 缺少 runtime/tools/${tf}（该档位声明要预置它）"
             fi
         done
-        if grep -qx -- 'runtime/wheelhouse.tar.xz' <<<"${A}" || grep -q '^runtime/wheelhouse/' <<<"${A}"; then
+        ### 预置 venv（runtime/venv.tar.xz）已取代 wheelhouse：依赖直接装好进包，
+        ### 装机不再跑 uv sync。两者任一存在都算「依赖已预置」。
+        if grep -qx -- 'runtime/venv.tar.xz' <<<"${A}"; then
+            ok "档位 ${MODE}：含预置 venv（装机跳过 uv sync，不碰 PyPI）"
+        elif grep -qx -- 'runtime/wheelhouse.tar.xz' <<<"${A}" || grep -q '^runtime/wheelhouse/' <<<"${A}"; then
             ok "档位 ${MODE}：含预置 wheelhouse（装机不下载 PyPI 依赖）"
         else
-            fail "档位 ${MODE} 声明预置 wheelhouse，但包里没有 runtime/wheelhouse.tar.xz"
+            fail "档位 ${MODE} 声明预置依赖，但包里既没有 runtime/venv.tar.xz 也没有 wheelhouse"
         fi
     fi
     if [ "${T}" = "1" ]; then
