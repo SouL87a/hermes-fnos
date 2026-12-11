@@ -1,0 +1,15 @@
+#!/bin/sh
+# 提交信息里禁止出现：本机绝对路径、内网地址、常见密钥前缀、本机数据目录名
+msg_file="$1"
+bad=0
+check() { if grep -qE "$1" "$msg_file"; then echo "  ✗ 提交信息命中敏感样式：$2"; bad=1; fi; }
+check '/vol1/'                  '本机绝对路径 /vol1/'
+check '/home/[a-z]+/'           '本机 home 路径'
+check '192\.168\.[0-9]+\.[0-9]+' '内网 IP'
+check '10\.[0-9]+\.[0-9]+\.[0-9]+' '内网 IP'
+check 'ghp_[A-Za-z0-9]{10,}'    'GitHub token'
+check 'github_pat_'             'GitHub token'
+check 'sk-[A-Za-z0-9]{16,}'     'API key'
+check 'BEGIN [A-Z ]*PRIVATE KEY' '私钥'
+[ "$bad" = 0 ] || { echo "  提交信息含隐私内容，已阻止。改写成相对/占位路径后重试。"; exit 1; }
+exit 0

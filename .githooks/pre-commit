@@ -1,0 +1,12 @@
+#!/bin/sh
+# 暂存内容里禁止出现密钥/证书/本机数据目录路径（.src 与 .cache 为第三方源码，跳过）
+bad=0
+if git diff --cached -U0 -- . ':!.src' ':!.cache' ':!archive' | grep -E '^\+' \
+   | grep -qE 'ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{32,}|-----BEGIN [A-Z ]*PRIVATE KEY'; then
+    echo "  ✗ 暂存内容含密钥/私钥样式"; bad=1
+fi
+if git diff --cached --name-only | grep -qE '(^|/)\.env$|\.key$|\.crt$|id_rsa'; then
+    echo "  ✗ 暂存了 .env / 私钥 / 证书"; bad=1
+fi
+[ "$bad" = 0 ] || exit 1
+exit 0
