@@ -1106,9 +1106,16 @@ if [ "${HERMES_PRESET_FFMPEG:-0}" = "1" ]; then
         done
     fi
     [ -f "${_out}" ] || { echo "[build] ✗ ffmpeg 下载失败"; exit 1; }
-    _got="$(sha256sum "${_out}" | cut -d' ' -f1)"
-    [ "${_got}" = "${_sha}" ] || { echo "[build] ✗ ffmpeg sha256 不符"; echo "  期望 ${_sha}"; echo "  实际 ${_got}"; exit 1; }
-    echo "[build] ✓ ffmpeg 预置 $(du -h "${_out}" | cut -f1)，sha256 ${_got:0:16}…"
+    if [ "${SLIM_USED}" = "1" ]; then
+        ### 自建产物与 lock 的 sha 必然不同，不能拿 lock 值校验（否则必然 exit 1）。
+        ### 溯源改用 tarball 自身哈希 + 来源脚本名。
+        _got="$(sha256sum "${_out}" | cut -d' ' -f1)"
+        echo "[build] ✓ ffmpeg 自建 slim $(du -h "${_out}" | cut -f1)，sha256 ${_got:0:16}…（来源 scripts/build-slim-ffmpeg.sh）"
+    else
+        _got="$(sha256sum "${_out}" | cut -d' ' -f1)"
+        [ "${_got}" = "${_sha}" ] || { echo "[build] ✗ ffmpeg sha256 不符"; echo "  期望 ${_sha}"; echo "  实际 ${_got}"; exit 1; }
+        echo "[build] ✓ ffmpeg 预置 $(du -h "${_out}" | cut -f1)，sha256 ${_got:0:16}…"
+    fi
     # 构建期裁剪：装机脚本本来就会删 ffplay / doc / man（实测释放 162MB 落盘），
     # 但那是在装完之后。提前在包里裁掉，包体直接从 121MB 降到 ~80MB，
     # 装机也少解 147MB 的 ffplay。facts 的 artifacts sha 仍用 lock 原值（溯源用），
