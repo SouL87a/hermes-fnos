@@ -1087,7 +1087,16 @@ if [ "${HERMES_PRESET_FFMPEG:-0}" = "1" ]; then
     [ -n "${_url}" ] && [ -n "${_sha}" ] || { echo "[build] ✗ lock 里没有 ffmpeg linux-x64"; exit 1; }
     mkdir -p "${RT}/tools"
     _out="${RT}/tools/ffmpeg.tar.xz"
-    if [ ! -f "${_out}" ] || [ "$(sha256sum "${_out}" | cut -d' ' -f1)" != "${_sha}" ]; then
+    ### 自建 slim 版优先：scripts/build-slim-ffmpeg.sh 产出约 2MB（ffmpeg 4.8MB + ffprobe 4.6MB，
+    ### musl 静态），替掉 39.6MB 的 BtbN 全功能包。功能覆盖由 verify-slim-ffmpeg.sh 逐条验证。
+    ### 回到官方全功能包：HERMES_PRESET_SLIM_FFMPEG=0
+    _slim="${PKG_DIR}/.cache/tools/ffmpeg-slim.tar.xz"
+    SLIM_USED=0
+    if [ "${HERMES_PRESET_SLIM_FFMPEG:-1}" = "1" ] && [ -f "${_slim}" ]; then
+        cp -f "${_slim}" "${_out}"
+        SLIM_USED=1
+        echo "[build] ✓ ffmpeg 用自建 slim 版（$(du -h "${_out}" | cut -f1)，含 ffmpeg+ffprobe）"
+    elif [ ! -f "${_out}" ] || [ "$(sha256sum "${_out}" | cut -d' ' -f1)" != "${_sha}" ]; then
         echo "[build] 预置 ffmpeg：下载 ${_url##*/}"
         rm -f "${_out}"
         for _u in "${_url}" "https://gh-proxy.com/${_url}" "https://ghproxy.net/${_url}"; do
@@ -1105,7 +1114,7 @@ if [ "${HERMES_PRESET_FFMPEG:-0}" = "1" ]; then
     # 装机也少解 147MB 的 ffplay。facts 的 artifacts sha 仍用 lock 原值（溯源用），
     # digest 按实际落盘树计算，不影响 pm 的判定。
     # 1 = 去 ffplay/doc/man；2 = 再去 ffprobe（cn 档）。两者都进这个块，故用 != 0
-    if [ "${HERMES_PRESET_FFMPEG_TRIM:-0}" != "0" ]; then
+    if [ "${SLIM_USED}" = "0" ] && [ "${HERMES_PRESET_FFMPEG_TRIM:-0}" != "0" ]; then
         echo "[build]   裁剪 ffmpeg（去 ffplay/doc/man）…"
         _T="$(mktemp -d)"
         tar -xJf "${_out}" -C "${_T}"

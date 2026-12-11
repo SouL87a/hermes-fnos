@@ -1191,6 +1191,47 @@ archive_stale_envs
 ### 覆盖范围（各包体积为实测）：uv 16MB、node 32.5、npm 2.9、pnpm 24.9、
 ###   python 72.7、ripgrep 2.2、ffmpeg 120.7 —— 合计约 272MB，
 ###   是 full 档之外唯一还会联网的部分。
+### ── 系统 ffmpeg 兜底 ────────────────────────────────────────────
+### fnOS 自带 /usr/bin/ffmpeg（mediasrv 版 8.1.1，动态链接）。实测它与 Hermes 的
+### 4 处真实调用等价（decode→s16le / libopus ogg / concat / ffprobe 元数据，
+### 14 项对照全过），所以包内 ffmpeg 缺失或解包失败时可以用它顶上，
+### 免得 pm 判定工具损坏后去重下 120MB。
+ffmpeg_system_fallback() {
+    local sysff sysfp ver entry
+    sysff="$(command -v ffmpeg 2>/dev/null || true)"
+    if [ -z "${sysff}" ] || [ ! -x "${sysff}" ]; then
+        log "⚠ 包内 ffmpeg 缺失，且系统没有 ffmpeg → 只能联网重装"
+        return 1
+    fi
+    sysff="$(readlink -f "${sysff}")"
+    sysfp="$(command -v ffprobe 2>/dev/null || true)"
+    [ -n "${sysfp}" ] && sysfp="$(readlink -f "${sysfp}")" || sysfp="/usr/bin/ffprobe"
+    ver="$(env PYTHONPATH="${SRC}" "${BOOT_PY}" -c \
+        "import json;print(json.load(open('${SRC}/pm/lock.json'))['packages']['ffmpeg']['version'])" 2>/dev/null || true)"
+    [ -n "${ver}" ] || ver=9.0.1
+    entry="${DATA_DIR}/tools/ffmpeg-${ver}-linux-x64"
+    ### 包内的真货已经在 → 不动它
+    if [ -x "${entry}/bin/ffmpeg" ] && head -c 4 "${entry}/bin/ffmpeg" 2>/dev/null | grep -q ELF; then
+        return 0
+    fi
+    mkdir -p "${entry}/bin"
+    ### 用 wrapper 而不是软链：pm 的 tree_digest 对普通文件最稳，
+    ### 软链在跨目录 mv / 打包时容易断
+    cat > "${entry}/bin/ffmpeg" <<EOS
+#!/bin/sh
+# 兜底：包内 ffmpeg 不可用，转发到 fnOS 自带的 mediasrv 版（$( "${sysff}" -version 2>/dev/null | head -1 | cut -c1-40 )）
+exec "${sysff}" "\$@"
+EOS
+    cat > "${entry}/bin/ffprobe" <<EOS
+#!/bin/sh
+exec "${sysfp}" "\$@"
+EOS
+    chmod +x "${entry}/bin/ffmpeg" "${entry}/bin/ffprobe"
+    log "⚠ 包内 ffmpeg 不可用 → 兜底到系统 ${sysff}"
+    log "  $( "${sysff}" -version 2>/dev/null | head -1 )"
+    return 0
+}
+
 seed_preset_tools() {
     [ -n "${BOOT_PY:-}" ] || { log "⚠ 无 bootstrap python，跳过工具预置"; return 0; }
     local specs=(
@@ -1252,6 +1293,12 @@ seed_preset_tools() {
     done
     local _p
     for _p in "${_pids[@]}"; do wait "${_p}" 2>/dev/null || true; done
+    ### 包内 ffmpeg 没落位 → 试系统兜底。必须赶在写 facts 之前，
+    ### 这样 digest 是对兜底后的目录算的，pm 不会判成损坏。
+    if ! { _ef="$(ls -d "${DATA_DIR}"/tools/ffmpeg-*/bin/ffmpeg 2>/dev/null | head -1)"; \
+           [ -n "${_ef}" ] && [ -s "${_ef}" ] && [ -x "${_ef}" ]; }; then
+        ffmpeg_system_fallback && printf '%s\n' "ffmpeg" >> "${_seeddir}/ok" || true
+    fi
     [ -s "${_seeddir}/ok" ] && mapfile -t seeded < "${_seeddir}/ok"
     rm -rf "${_seeddir}"
     [ "${#seeded[@]}" -gt 0 ] || { log "无预置工具（全部走联网下载）"; return 0; }
