@@ -1318,7 +1318,17 @@ echo "[build] ✓ 生命周期脚本语法与续行注释检查通过"
     ### 因此把环境在打包时装好，装机只解包（实测 213MB 解包 <2s）。
     ### 包体账：剔掉 wheelhouse(−60MB) + 加 venv.tar.xz(+~42MB) ≈ 仍在 200MB 线内。
     ### prefix 记录在 runtime/venv-build-prefix.txt，装到真机后一次性改写。
-    if [ "${HERMES_PRESET_VENV:-1}" = "1" ] && [ -d "${RT}/wheelhouse" ]; then
+    ### ⚠ 还得有包内 Python：venv 的解释器取自 runtime/tools/python.tar.xz，
+    ### 只有带工具闭包的档位（cn）才有。wheel / wheel+src / full 没有 → 必须跳过，
+    ### 它们装机走 uv sync + wheelhouse。缺这条判断时 preset B 会在解包 Python
+    ### 处 exit 1，而 push 触发的默认两档（online+wheel）里就有 B → CI 必红，
+    ### 手动 Run workflow 留空 preset 也是同一条路径（2026-12-12 实测）。
+    if [ "${HERMES_PRESET_VENV:-1}" = "1" ] && [ -d "${RT}/wheelhouse" ] \
+       && [ ! -f "${RT}/tools/python.tar.xz" ]; then
+        echo "[build]   预置 venv：本档位无包内 Python（runtime/tools/python.tar.xz），跳过预置（装机走 wheelhouse）"
+    fi
+    if [ "${HERMES_PRESET_VENV:-1}" = "1" ] && [ -d "${RT}/wheelhouse" ] \
+       && [ -f "${RT}/tools/python.tar.xz" ]; then
         _pv_stage="${PKG_DIR}/.cache/venvstage"
         rm -rf "${_pv_stage}"
         mkdir -p "${_pv_stage}/tools"
