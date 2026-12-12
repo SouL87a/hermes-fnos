@@ -201,18 +201,17 @@ jobs:
       # 不再下载 CPython、不再装依赖（那些改为安装期由 PM 完成）。
       # 注意：**不设**国内镜像 —— Actions runner 在海外，直连最快。
       # 档位说明：
-      #   在线版            ~25MB，安装期下载 ~900MB（源码 clone + Python + venv）
-      #   preset=B（预置）  ~111MB，安装期下载 ~60MB（只剩源码 clone）
-      #   （体积为 v1.0.0 实测值；旧注释里的 ~4MB/~130MB 是 0.22 时代的数字）
-      #   tag 构建：A/B 两版都产出，Release 同时挂两个资产
-      #   手动触发：用 preset 输入选择（留空=A，B=B）
+      #   在线版 online  ~25MB，安装期下载全部（源码 clone + 依赖）
+      #   商店版 cn      源码 + 工具闭包 + 预置 venv + slim ffmpeg，装机零下载（实测 ~200MB）
+      #   留空（默认，也是 push/tag 的路径）：online + cn 两档都产出
+      #   手动触发：preset 输入可单选某一档（online / cn / src / full …）
       #
       # ⚠ preset 输入必须真正生效：早先两个 step 无条件都跑，选 B 也会连带跑 A，
       #   既浪费时间又让 B 的失败淹没在 A 的成功里（无法单独验证 B）。
       #   现在按预设决定跑哪一档：
-      #     preset=B  → 只跑 B（单独验证 B 用）
-      #     preset=A  → 只跑 A
-      #     留空      → A + B（tag 构建/日常全量）
+      #     preset=cn      → 只跑商店版
+      #     preset=online  → 只跑在线版
+      #     留空           → online + cn（日常全量 / 勾 publish_release 出双包）
       #   产物名统一为 hermes-<ver>-<preset>.fpk，下游校验按预设取。
       - name: Resolve presets
         id: presets
@@ -225,7 +224,9 @@ jobs:
           # 档位 = 包里预置了哪几块：① wheelhouse ② 源码 ③ ffmpeg
           BUILD_A=0; BUILD_B=0; PNAME=""
           case "$IN" in
-            "")                   BUILD_A=1; BUILD_B=1; PNAME="wheel" ;;
+            # 留空 = 发布默认：在线版 + 商店版（cn）。cn 就是上架用的那一档，
+            # 早期默认的 wheel 档已不再是交付形态（2026-12-12 起）。
+            "")                   BUILD_A=1; BUILD_B=1; PNAME="cn" ;;
             a|online)             BUILD_A=1 ;;
             b|wheel|wheelhouse)   BUILD_B=1; PNAME="wheel" ;;
             b2|src)               BUILD_B=1; PNAME="src" ;;
@@ -427,18 +428,26 @@ jobs:
           # 按后缀明确取用，不靠 find 的返回顺序（原先 head -n 1 可能取到 B 版，
           # 导致 161MB 的预置包被当成"默认下载"）。
           ONLINE="$(find dist -type f -name 'hermes-desktop-*-online.fpk' | awk 'NR==1' || true)"
-          PRESET_FPK="$(find dist -type f -name 'hermes-desktop-*-preset.fpk' | awk 'NR==1' || true)"
+          CN_FPK="$(find dist -type f -name 'hermes-desktop-*-preset.fpk' | awk 'NR==1' || true)"
           echo "online=[${ONLINE}]"
-          echo "preset=[${PRESET_FPK}]"
-          [ -n "$ONLINE" ] || [ -n "$PRESET_FPK" ] || { echo "✗ 未找到任何 fpk"; find dist -maxdepth 4; exit 1; }
+          echo "cn=[${CN_FPK}]"
+          [ -n "$ONLINE" ] || [ -n "$CN_FPK" ] || { echo "✗ 未找到任何 fpk"; find dist -maxdepth 4; exit 1; }
 
-          # 主资产优先在线版（体积小、通用）；只有 B 时退回 B。
-          MAIN="${ONLINE:-$PRESET_FPK}"
-          cp -f "$MAIN" "release/$(basename "$MAIN")"
-          echo "fpk_path=release/$(basename "$MAIN")" >> "$GITHUB_ENV"
-          if [ -n "$PRESET_FPK" ] && [ "$PRESET_FPK" != "$MAIN" ]; then
-            cp -f "$PRESET_FPK" "release/$(basename "$PRESET_FPK")"
-            echo "presetb_path=release/$(basename "$PRESET_FPK")" >> "$GITHUB_ENV"
+          # 主资产 = 商店版（cn）：构建期文件名是 <ver>-preset.fpk（历史命名），
+          # 发布时改成 <ver>-cn.fpk，用户下载时一眼能对上商店里的那一版。
+          cp -f "$ONLINE" "release/$(basename "$ONLINE")" 2>/dev/null || true
+          if [ -n "$CN_FPK" ]; then
+            _cn_name="$(basename "$CN_FPK")"; _cn_name="${_cn_name%-preset.fpk}-cn.fpk"
+            cp -f "$CN_FPK" "release/${_cn_name}"
+            echo "fpk_path=release/${_cn_name}" >> "$GITHUB_ENV"
+          else
+            cp -f "$ONLINE" "release/$(basename "$ONLINE")"
+            echo "fpk_path=release/$(basename "$ONLINE")" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$ONLINE" ] && [ -n "$CN_FPK" ]; then
+            echo "presetb_path=release/$(basename "$ONLINE")" >> "$GITHUB_ENV"
+          elif [ -n "$ONLINE" ] && [ -z "$CN_FPK" ]; then
+            echo "presetb_path=" >> "$GITHUB_ENV"
           else
             echo "presetb_path=" >> "$GITHUB_ENV"
           fi
@@ -512,20 +521,17 @@ jobs:
 
           ### 下载哪个包？
 
-          同一版本提供**两个档位**，功能完全一致，区别只在「多少东西随包带、多少东西装的时候下」：
+          同一版本提供**两个包**，功能完全一致，区别只在「多少内容随包带、安装时还要下多少」：
 
-          | 档位 | 文件 | 体积 | 安装时还要下载 | 适合 |
+          | 包 | 文件 | 体积 | 安装时还要下载 | 适合 |
           |---|---|---|---|---|
-          | **在线版** | \`${BASENAME}\` | ${MB_A} MB | 全部（clone + 依赖 ~900MB） | 网络好、想少占 NAS 空间 |
-          | **预置档** | \`${BASENAME_B:-（本次未构建）}\` | ${MB_B:-?} MB | 只剩没预置的那部分 | 网络差/要代理、想装得快 |
+          | **商店版（cn）** | \`${BASENAME}\` | ${MB_A} MB | 无：源码、工具闭包、Python 依赖、语音唤醒全部内置 | **推荐**，也是提交飞牛应用商店的那一版；无外网/无代理也能装 |
+          | **在线版** | \`${BASENAME_B:-（本次未构建）}\` | ${MB_B:-?} MB | 全部（源码 clone + 依赖，约 900MB） | 网络好、想少占 NAS 空间 |
 
-          在线版：源码、依赖全部在安装时从网上拉。
-          预置档（文件名带 \`-preset\`）：把安装期要下载的东西预先装进包里，装的时候直接解包用。
-          预置了什么看本次构建的档位（本版本：${{ needs.fpk.outputs.preset_name }}）：
-          \`wheel\`=Python 依赖、\`src\`=源码、\`src+ffmpeg\`=源码+ffmpeg、\`wheel+src\`=依赖+源码、\`full\`=全预置。
-          预置了源码才能不碰 GitHub；只预置依赖则仍需 clone（约 60 MB）。
+          商店版在包装机就把源码、uv/python/node/ripgrep、slim ffmpeg 与 Python 依赖装好，
+          安装过程基本不联网（实测冷装 2 分钟级）；在线版全部在安装时从网上拉。
 
-          推荐：日常优先**在线版**；安装卡在下载依赖上时换预置版。
+          推荐：**普通用户用商店版**；只要小包、网络条件好时用在线版。
 
           ### 校验
 
@@ -534,8 +540,8 @@ jobs:
           \`\`\`
 
           ### 安装
-          应用中心 → 手动安装 → 选择上表任一 \`.fpk\`。首次安装需联网（网络受限请在向导里填代理），
-          耗时 1–5 分钟。
+          应用中心 → 手动安装 → 选择上表任一 \`.fpk\`。
+          商店版安装基本不联网，直接点安装即可；在线版安装期需联网（受限时在向导里填代理），耗时 1–5 分钟。
 
           ### 版本号怎么读
           本版本号 \`${VERSION}\`：
