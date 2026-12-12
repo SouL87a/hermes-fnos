@@ -209,12 +209,23 @@ else
     if [ "${SIZE}" -gt "${_max}" ]; then
         fail "档位B 体积 $(du -h "${FPK}" | cut -f1) 超过按预置项累加的上限 $((_max/1048576))MB —— 预置异常膨胀"
     fi
-    # CPython 压缩包【不强制】：build.sh 默认跳过，由应用中心 install_dep_apps
-    # =python314 提供；只有 HERMES_PRESET_PYTHON=1 的离网兜底包才塞 python.tar.gz。
-    if grep -qx -- 'runtime/python.tar.gz' <<<"${A}"; then
+    # CPython 的来源有三种合法形态，断言必须说真话（2026-12-12 实测：cn 档
+    # 包内明明带 runtime/tools/python.tar.xz，旧逻辑只认 python.tar.gz，于是打印
+    # “由应用中心 python314 提供”，与包内容相反、误导核对）：
+    #   ① runtime/tools/python.tar.xz —— cn/预置档的包内 CPython（bootstrap 用它，
+    #      seed_preset_tools 把同一份解到 tools/，pm 也认这条）
+    #   ② runtime/python.tar.gz       —— B 版离网兜底（HERMES_PRESET_PYTHON=1）
+    #   ③ 都没有 + manifest 的 install_dep_apps 含 python314 —— 应用中心提供
+    # 三种都不成立才是真问题：装机会落到 `uv python install` 联网下 CPython。
+    if grep -qx -- 'runtime/tools/python.tar.xz' <<<"${A}"; then
+        ok "档位 ${MODE}：含包内 CPython（runtime/tools/python.tar.xz，bootstrap 与 pm 共用）"
+    elif grep -qx -- 'runtime/python.tar.gz' <<<"${A}"; then
         ok "档位 ${MODE}：包含离网兜底 CPython（HERMES_PRESET_PYTHON=1）"
+    elif grep -q 'install_dep_apps' "${X}/manifest" 2>/dev/null \
+         && grep -q 'python314' "${X}/manifest" 2>/dev/null; then
+        ok "档位 ${MODE}：CPython 由应用中心 python314 提供（manifest 已声明依赖）"
     else
-        ok "档位 ${MODE}：CPython 由应用中心 python314 提供（未预置，符合默认策略）"
+        fail "档位 ${MODE}：既无包内 CPython，manifest 也未声明 install_dep_apps=python314（装机会联网下 CPython）"
     fi
 
     # ── ① 依赖 wheelhouse（只有 wheel / wheel+src / full 要求）──
