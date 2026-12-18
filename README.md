@@ -7,7 +7,7 @@
 - **非 Docker**：安装包内自带源码、uv/python/node/ripgrep、裁剪版 ffmpeg 与预置 Python 环境，安装过程基本不联网
 - 端口：**9221** = desktop 工作区（`service_port`，始终监听，默认只绑回环，仅经统一网关访问）；**9220** = 旧 Dashboard（官方已弃用，默认不启动、不监听、不占端口）
 - 内置「Hey Hermes」本地唤醒词识别，音频不离开设备；模型服务与语音转写需用户自备 API
-- 跟随上游正式版：当前 **v1.0.2**
+- 跟随上游正式版：当前 **v1.0.6**
 
 > 本仓库只做 NAS 侧的移植与打包，不改上游业务代码。上游：[NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)（MIT）。
 
@@ -25,7 +25,7 @@
 | 运行时 | 跟随上游 `pm/lock.json`，包内自带一份（当前 CPython 3.14.9） |
 | 网关适配 | 自研 Python 层 `gateway-proxy.py`（1165 行 asyncio，剥前缀 + `X-Forwarded-Prefix` + WS 隧道） |
 | 安装形态 | cn 档预置源码 + 工具闭包 + venv + slim ffmpeg，约 200 MB，装机零下载 |
-| 跟随上游 | v1.0.2；`.git` 为安装期可选项，勾选后才可用 `hermes update` |
+| 跟随上游 | v1.0.6；`.git` 为安装期可选项，勾选后才可用 `hermes update` |
 
 appname、端口、网关前缀、共享目录全不同 → 两个包可同时安装、各自升级，数据互不互通。
 
