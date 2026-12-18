@@ -48,6 +48,16 @@ fi
 # 那会把源码永久钉在旧 tag 且日志里看不出来（实机报告 P4 附带问题）。
 [ -n "${HERMES_REF:-}" ] || die "无法确定上游 ref（env HERMES_REF 与 ${APP_DIR}/upstream-ref 都不可用）"
 
+# 上游同一提交会打多个 tag（例如 v1.0.6 与 canary.…-v1.0.6 指向同一提交），
+# git describe --tags 可能挑到 canary 名 → 不能用 describe 字符串判断「源码树是不是
+# 包声明的版本」。判据改为提交比对：HEAD 的提交 == refs/tags/${HERMES_REF} 指向的提交。
+src_head_matches_ref() {
+    local _h _t
+    _h="$(git -C "${SRC}" -c safe.directory="${SRC}" rev-parse --verify 'HEAD^{commit}' 2>/dev/null || true)"
+    _t="$(git -C "${SRC}" -c safe.directory="${SRC}" rev-parse --verify "refs/tags/${HERMES_REF}^{commit}" 2>/dev/null || true)"
+    [ -n "${_h}" ] && [ "${_h}" = "${_t}" ]
+}
+
 # ── 工具 ─────────────────────────────────────────────────────
 have() { command -v "$1" > /dev/null 2>&1; }
 
@@ -285,7 +295,7 @@ gitify_checkout() {
                 local sha; sha="$(git -C "${SRC}" rev-parse HEAD 2>/dev/null)"
                 printf '%s\n%s\n' "${HERMES_REF}" "${sha}" > "${SRC}/.git/.hermes-upstream-sync" 2>/dev/null || true
                 local _d; _d="$(git -C "${SRC}" describe --tags 2>/dev/null)"
-                if [ "${_d}" = "${HERMES_REF}" ]; then
+                if src_head_matches_ref; then
                     log "✓ 源码已建 git 仓库（与上游同源 ${sha:0:7}，tag ${_d}，hermes update 可用）"
                 else
                     log "⚠ 仓库已建但 describe=${_d:-失败}（期望 ${HERMES_REF}）"
@@ -353,7 +363,7 @@ install_source() {
         #   判据：git describe --tags 与 HERMES_REF 一致；不等就 fetch + checkout。
         local cur_ver
         cur_ver="$(git -C "${SRC}" describe --tags 2>/dev/null || git -C "${SRC}" rev-parse --short HEAD 2>/dev/null || echo '?')"
-        if [ "${cur_ver}" = "${HERMES_REF}" ]; then
+        if src_head_matches_ref; then
             log "✓ 源码已存在且版本匹配: ${SRC} (${cur_ver})"
             return 0
         fi
@@ -1078,12 +1088,13 @@ pm_env_ok() {
     #     两者都没有/都不匹配 → 需重装。
     local cur_ver=""
     if [ -d "${SRC}/.git" ]; then
-        cur_ver="$(git -C "${SRC}" -c safe.directory="${SRC}" describe --tags 2>/dev/null \
-            || git -C "${SRC}" -c safe.directory="${SRC}" rev-parse --short HEAD 2>/dev/null || echo '?')"
+        src_head_matches_ref || return 1
     elif [ -f "${SRC}/.tarball-ref" ]; then
         cur_ver="$(tr -d '[:space:]' < "${SRC}/.tarball-ref" 2>/dev/null || echo '?')"
+        [ "${cur_ver}" = "${HERMES_REF}" ] || return 1
+    else
+        return 1
     fi
-    [ "${cur_ver}" = "${HERMES_REF}" ] || return 1
     ### 预置 venv 档：环境在 installs/<key>/environments/<gen>/venv（不进 generation
     ### 之外的路径 —— pm 会因为「outside this install」拒绝启动）
     if [ -f "${APP_DIR}/runtime/venv.tar.xz" ]; then

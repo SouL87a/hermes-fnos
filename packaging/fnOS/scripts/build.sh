@@ -194,9 +194,18 @@ echo "[build] 源码树：${SRC} ($(cd "${SRC}" && git rev-parse --short HEAD 2>
 #   克隆——之前 upstream.version 升到 v0.23.5、树却停在 v0.23.4，于是包声明 0.23.5、
 #   前端产物却来自 0.23.4（后端安装时又拉 0.23.5 → 前后端版本错位）。
 if [ -n "${UPSTREAM_REF_V}" ] && [ -d "${SRC}/.git" ]; then
+    # 同一提交可能被上游打多个 tag（v1.0.6 与 canary.…-v1.0.6 指向同一提交），
+    # git describe --tags 可能挑到 canary 名 → 不能用 describe 字符串判版本；
+    # 判据：HEAD 的提交 == refs/tags/${UPSTREAM_REF_V} 指向的提交。
+    src_head_is_ref() {
+        local _h _t
+        _h="$(git -C "${SRC}" rev-parse --verify 'HEAD^{commit}' 2>/dev/null || true)"
+        _t="$(git -C "${SRC}" rev-parse --verify "refs/tags/${UPSTREAM_REF_V}^{commit}" 2>/dev/null || true)"
+        [ -n "${_h}" ] && [ "${_h}" = "${_t}" ]
+    }
     _have="$(git -C "${SRC}" describe --tags 2>/dev/null || echo '?')"
-    if [ "${_have}" != "${UPSTREAM_REF_V}" ]; then
-        echo "[build] 源码树版本不符（${_have} ≠ ${UPSTREAM_REF_V}），切换…"
+    if ! src_head_is_ref; then
+        echo "[build] 源码树版本不符（describe=${_have}，期望 tag=${UPSTREAM_REF_V}），切换…"
         if ! git -C "${SRC}" fetch --depth 1 --force origin \
                  "refs/tags/${UPSTREAM_REF_V}:refs/tags/${UPSTREAM_REF_V}" >/dev/null 2>&1 \
            && ! git -C "${SRC}" fetch --depth 1 --force origin "${UPSTREAM_REF_V}" >/dev/null 2>&1; then
@@ -205,13 +214,16 @@ if [ -n "${UPSTREAM_REF_V}" ] && [ -d "${SRC}/.git" ]; then
         git -C "${SRC}" checkout -f --detach "refs/tags/${UPSTREAM_REF_V}" >/dev/null 2>&1 \
             || git -C "${SRC}" checkout -f --detach "${UPSTREAM_REF_V}" >/dev/null 2>&1 \
             || { echo "[build] ✗ 切到 ${UPSTREAM_REF_V} 失败"; exit 1; }
-        _now="$(git -C "${SRC}" describe --tags 2>/dev/null || echo '?')"
-        [ "${_now}" = "${UPSTREAM_REF_V}" ] || { echo "[build] ✗ 切换后仍不符：${_now}"; exit 1; }
+        if ! src_head_is_ref; then
+            _now="$(git -C "${SRC}" describe --tags 2>/dev/null || echo '?')"
+            echo "[build] ✗ 切换后仍不符：describe=${_now} 期望 tag=${UPSTREAM_REF_V} HEAD=$(git -C "${SRC}" rev-parse --short HEAD 2>/dev/null || echo '?')"
+            exit 1
+        fi
         echo "[build] ✓ 源码树已切到 ${UPSTREAM_REF_V} ($(git -C "${SRC}" rev-parse --short HEAD))"
         # 源码换了 → 前端依赖与产物都可能过期，强制重装/重建
         rm -rf "${SRC}/node_modules/.vite" 2>/dev/null || true
     else
-        echo "[build] ✓ 源码树版本一致（${_have}）"
+        echo "[build] ✓ 源码树版本一致（${UPSTREAM_REF_V}，describe=${_have}）"
     fi
 fi
 
